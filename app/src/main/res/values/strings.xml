@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Life</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_schedule">Schedule</string>
+    <string name="nav_routines">Routines</string>
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_rewards">Rewards</string>
+    <string name="nav_profile">Settings</string>
+    <string name="cd_profile_settings">Open profile and settings</string>
+    <string name="cd_home_hero">Morning sunrise horizon artwork</string>
+    <string name="cd_sleep_sanctuary">Nighttime twilight sky artwork</string>
+    <string name="cd_add_task">Add new task</string>
+    <string name="cd_add_routine">Create new routine</string>
+    <string name="cd_complete_task">Mark task complete</string>
+    <string name="cd_delete_item">Delete item</string>
+    <string name="cd_edit_item">Edit item</string>
+    <string name="cd_move_up">Move step up</string>
+    <string name="cd_move_down">Move step down</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="sleep_min_error">Life requires at least 5 hours of scheduled sleep to support your health and energy. Please adjust your bedtime or wake-up time.</string>
+    <string name="notif_channel_routines">Routine Check-ins</string>
+    <string name="notif_channel_routines_desc">Actionable guidance for your morning, daytime, and nighttime routines</string>
+</resources>
