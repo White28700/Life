@@ -57,11 +57,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.AlarmChallengeType
-import com.example.data.local.ChallengeDifficulty
-import com.example.data.local.LifestyleType
-import com.example.data.local.UserPreferences
-import com.example.domain.ScheduleEngine
+import com.example.domain.model.AlarmChallengeType
+import com.example.domain.model.ChallengeDifficulty
+import com.example.domain.model.CollegeClassDraft
+import com.example.domain.model.LifestyleType
+import com.example.domain.model.PersonalSetupRequest
+import com.example.domain.model.RoutineStepDraft
+import com.example.domain.model.UserPreferences
+import com.example.domain.scheduling.SleepSchedulePolicy
+import com.example.domain.scheduling.TimeFormatting
+import com.example.domain.scheduling.WeekdaySchedule
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
@@ -93,7 +98,7 @@ fun AlarmChallengeDialog(
                     style = MaterialTheme.typography.headlineSmall
                 )
                 Text(
-                    text = "${ScheduleEngine.formatMinutesOfDay(wakeTimeMinutes)} • ${challengeType.label} (${difficulty.label})",
+                    text = "${TimeFormatting.formatMinutesOfDay(wakeTimeMinutes)} • ${challengeType.label} (${difficulty.label})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -354,33 +359,102 @@ private fun NumberSequenceChallengeBody(
 }
 
 /**
- * Optional 3-step Life Onboarding & Lifestyle Customization Wizard.
+ * 5-Step Personal Setup Wizard: lets users replace sample data with their own real sleep schedule,
+ * morning/nighttime routines, recurring work shifts & college classes, meal preferences, reminders,
+ * and wake-up alarm challenge. Every step is skippable and editable anytime afterward.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OnboardingWizardDialog(
+fun PersonalSetupWizardDialog(
     initialPrefs: UserPreferences,
+    canResetDemoStats: Boolean,
     onDismiss: () -> Unit,
-    onComplete: (
-        userName: String,
-        lifestyle: LifestyleType,
-        bedtimeMinutes: Int,
-        wakeTimeMinutes: Int,
-        challengeType: AlarmChallengeType,
-        difficulty: ChallengeDifficulty,
-        applyTemplate: Boolean
-    ) -> Unit
+    onComplete: (PersonalSetupRequest) -> Unit
 ) {
     var step by remember { mutableIntStateOf(0) }
-    var userName by remember { mutableStateOf(initialPrefs.userName) }
+    val totalSteps = 5
+
+    // Step 0: Profile & Starting Mode
+    var userName by remember {
+        mutableStateOf(if (!initialPrefs.hasCompletedOnboarding && initialPrefs.userName == "Alex") "" else initialPrefs.userName)
+    }
     var lifestyle by remember { mutableStateOf(initialPrefs.lifestyle) }
+    var startFresh by remember { mutableStateOf(true) }
+    var resetDemoStats by remember { mutableStateOf(canResetDemoStats) }
+
+    // Step 1: Sleep Schedule
     var bedtimeMinutes by remember { mutableIntStateOf(initialPrefs.bedtimeMinutes) }
     var wakeTimeMinutes by remember { mutableIntStateOf(initialPrefs.wakeTimeMinutes) }
+    val sleepAssessment = SleepSchedulePolicy.evaluate(bedtimeMinutes, wakeTimeMinutes)
+
+    // Step 2: Morning & Nighttime Routines
+    var createRoutines by remember { mutableStateOf(true) }
+    var morningStartMinutes by remember { mutableIntStateOf((initialPrefs.wakeTimeMinutes + 5) % 1440) }
+    val morningSteps = remember {
+        mutableStateListOf(
+            RoutineStepDraft("Brush teeth & wash face", 10),
+            RoutineStepDraft("Shower & get dressed", 20),
+            RoutineStepDraft("Hydrate & review day", 10)
+        )
+    }
+    var newMorningStep by remember { mutableStateOf("") }
+
+    var nightStartMinutes by remember {
+        mutableIntStateOf(((initialPrefs.bedtimeMinutes - initialPrefs.windDownLeadMinutes) + 1440) % 1440)
+    }
+    val nightSteps = remember {
+        mutableStateListOf(
+            RoutineStepDraft("Prepare clothes & pack bag", 10),
+            RoutineStepDraft("Brush teeth & evening skincare", 10),
+            RoutineStepDraft("Put phone away & wind down", 15)
+        )
+    }
+    var newNightStep by remember { mutableStateOf("") }
+
+    // Step 3: Recurring Work & College Class Schedules
+    var includeWork by remember {
+        mutableStateOf(lifestyle == LifestyleType.WORKING || lifestyle == LifestyleType.WORKING_AND_STUDYING)
+    }
+    var workplace by remember {
+        mutableStateOf(if (!initialPrefs.hasCompletedOnboarding && initialPrefs.workplace == "Downtown Studio") "" else initialPrefs.workplace)
+    }
+    var jobTitle by remember {
+        mutableStateOf(if (!initialPrefs.hasCompletedOnboarding && initialPrefs.jobTitle == "Product Coordinator") "" else initialPrefs.jobTitle)
+    }
+    var shiftStart by remember { mutableIntStateOf(initialPrefs.shiftStartMinutes) }
+    var shiftEnd by remember { mutableIntStateOf(initialPrefs.shiftEndMinutes) }
+    var commute by remember { mutableIntStateOf(initialPrefs.commuteMinutes) }
+    var workDaysMask by remember { mutableIntStateOf(initialPrefs.workDaysMask) }
+
+    var includeClasses by remember {
+        mutableStateOf(lifestyle == LifestyleType.STUDENT || lifestyle == LifestyleType.WORKING_AND_STUDYING)
+    }
+    var schoolName by remember {
+        mutableStateOf(if (!initialPrefs.hasCompletedOnboarding && initialPrefs.schoolName == "State University") "" else initialPrefs.schoolName)
+    }
+    var classCommute by remember { mutableIntStateOf(initialPrefs.classCommuteMinutes) }
+    val draftClasses = remember { mutableStateListOf<CollegeClassDraft>() }
+    var newClassName by remember { mutableStateOf("") }
+    var newClassLoc by remember { mutableStateOf("") }
+    var newClassStart by remember { mutableIntStateOf(600) } // 10:00 AM
+    var newClassDuration by remember { mutableIntStateOf(60) }
+    var newClassDays by remember { mutableIntStateOf(WeekdaySchedule.MWF) }
+
+    // Step 4: Meals, Reminders & Alarm
+    var mealPlanningEnabled by remember { mutableStateOf(initialPrefs.mealPlanningEnabled) }
+    val favoriteBreakfasts = remember {
+        mutableStateListOf<String>().apply { addAll(initialPrefs.favoriteBreakfasts) }
+    }
+    var newFavoriteMeal by remember { mutableStateOf("") }
+    var mealNote by remember { mutableStateOf(initialPrefs.mealPreferencesNote) }
+
+    var morningReminder by remember { mutableStateOf(initialPrefs.morningReminderEnabled) }
+    var nightReminder by remember { mutableStateOf(initialPrefs.nightReminderEnabled) }
+    var windDownLead by remember { mutableIntStateOf(initialPrefs.windDownLeadMinutes) }
+    var leaveByReminder by remember { mutableStateOf(initialPrefs.leaveByReminderEnabled) }
+
     var challengeType by remember { mutableStateOf(initialPrefs.alarmChallengeType) }
     var difficulty by remember { mutableStateOf(initialPrefs.challengeDifficulty) }
-    var applyTemplate by remember { mutableStateOf(false) }
-
-    val sleepAssessment = ScheduleEngine.evaluateSleepSchedule(bedtimeMinutes, wakeTimeMinutes)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -388,14 +462,16 @@ fun OnboardingWizardDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = when (step) {
-                        0 -> "Welcome to Life"
-                        1 -> "Protect Your Sleep"
-                        else -> "Wake-Up & Rhythm"
+                        0 -> "1/5 • Welcome to Life"
+                        1 -> "2/5 • Your Sleep Schedule"
+                        2 -> "3/5 • Morning & Night Routines"
+                        3 -> "4/5 • Work & Class Schedules"
+                        else -> "5/5 • Meals, Reminders & Alarm"
                     },
                     style = MaterialTheme.typography.headlineSmall
                 )
                 LinearProgressIndicator(
-                    progress = { (step + 1) / 3f },
+                    progress = { (step + 1) / totalSteps.toFloat() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp)
@@ -413,16 +489,19 @@ fun OnboardingWizardDialog(
                 when (step) {
                     0 -> {
                         Text(
-                            text = "Tell Life a little about your day. Every detail stays editable anytime.",
+                            text = "Make Life yours. Everything you save is stored permanently on your device and stays editable anytime.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = userName,
                             onValueChange = { userName = it },
-                            label = { Text("What should Life call you?") },
+                            label = { Text("Your name") },
+                            placeholder = { Text("Enter your name") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_name_input")
                         )
                         Text(
                             text = "Choose your lifestyle",
@@ -431,7 +510,11 @@ fun OnboardingWizardDialog(
                         LifestyleType.entries.forEach { option ->
                             val selected = lifestyle == option
                             Card(
-                                onClick = { lifestyle = option },
+                                onClick = {
+                                    lifestyle = option
+                                    includeWork = option == LifestyleType.WORKING || option == LifestyleType.WORKING_AND_STUDYING
+                                    includeClasses = option == LifestyleType.STUDENT || option == LifestyleType.WORKING_AND_STUDYING
+                                },
                                 colors = CardDefaults.cardColors(
                                     containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
                                     else MaterialTheme.colorScheme.surfaceContainer
@@ -451,6 +534,46 @@ fun OnboardingWizardDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Start fresh (remove sample data)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Removes demo items only; keeps anything you already created",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = startFresh, onCheckedChange = { startFresh = it })
+                        }
+
+                        if (canResetDemoStats) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Reset starter demo XP & streak to 0",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "Start tracking real XP from 0",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(checked = resetDemoStats, onCheckedChange = { resetDemoStats = it })
                             }
                         }
                     }
@@ -474,12 +597,18 @@ fun OnboardingWizardDialog(
                         TimeAdjusterRow(
                             label = "Bedtime",
                             minutesOfDay = bedtimeMinutes,
-                            onMinutesChange = { bedtimeMinutes = it }
+                            onMinutesChange = {
+                                bedtimeMinutes = it
+                                nightStartMinutes = ((it - windDownLead) + 1440) % 1440
+                            }
                         )
                         TimeAdjusterRow(
                             label = "Wake-up time",
                             minutesOfDay = wakeTimeMinutes,
-                            onMinutesChange = { wakeTimeMinutes = it }
+                            onMinutesChange = {
+                                wakeTimeMinutes = it
+                                morningStartMinutes = (it + 5) % 1440
+                            }
                         )
                         if (!sleepAssessment.isValid) {
                             Surface(
@@ -506,18 +635,378 @@ fun OnboardingWizardDialog(
                             }
                         } else {
                             Text(
-                                text = "Healthy sleep window confirmed. Life will cue your nighttime routine 60 minutes before bedtime.",
+                                text = "Healthy sleep window confirmed. Life enforces at least 5 hours of sleep.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    else -> {
+                    2 -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Create Morning & Nighttime routines", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Customize steps now — you can edit individual steps anytime later",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = createRoutines, onCheckedChange = { createRoutines = it })
+                        }
+
+                        if (createRoutines) {
+                            Text("Morning Routine", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            TimeAdjusterRow(
+                                label = "Morning start",
+                                minutesOfDay = morningStartMinutes,
+                                onMinutesChange = { morningStartMinutes = it }
+                            )
+                            morningSteps.forEachIndexed { idx, s ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${s.title} (${s.estimatedMinutes}m)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { morningSteps.removeAt(idx) }) {
+                                        Text("Remove")
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = newMorningStep,
+                                    onValueChange = { newMorningStep = it },
+                                    placeholder = { Text("Add morning step") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (newMorningStep.isNotBlank()) {
+                                            morningSteps.add(RoutineStepDraft(newMorningStep.trim(), 10))
+                                            newMorningStep = ""
+                                        }
+                                    },
+                                    enabled = newMorningStep.isNotBlank()
+                                ) { Text("Add") }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Text("Nighttime Routine", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.tertiary)
+                            TimeAdjusterRow(
+                                label = "Nighttime start",
+                                minutesOfDay = nightStartMinutes,
+                                onMinutesChange = { nightStartMinutes = it }
+                            )
+                            nightSteps.forEachIndexed { idx, s ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${s.title} (${s.estimatedMinutes}m)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { nightSteps.removeAt(idx) }) {
+                                        Text("Remove")
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = newNightStep,
+                                    onValueChange = { newNightStep = it },
+                                    placeholder = { Text("Add nighttime step") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (newNightStep.isNotBlank()) {
+                                            nightSteps.add(RoutineStepDraft(newNightStep.trim(), 10))
+                                            newNightStep = ""
+                                        }
+                                    },
+                                    enabled = newNightStep.isNotBlank()
+                                ) { Text("Add") }
+                            }
+                        }
+                    }
+
+                    3 -> {
                         Text(
-                            text = "Preferred alarm dismissal challenge",
-                            style = MaterialTheme.typography.labelLarge
+                            text = "Work shifts and college classes repeat automatically every week on the days you choose.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Include recurring work schedule", style = MaterialTheme.typography.titleSmall)
+                            Switch(checked = includeWork, onCheckedChange = { includeWork = it })
+                        }
+
+                        if (includeWork) {
+                            OutlinedTextField(
+                                value = workplace,
+                                onValueChange = { workplace = it },
+                                label = { Text("Workplace") },
+                                placeholder = { Text("e.g., Central Hospital, Home Office") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = jobTitle,
+                                onValueChange = { jobTitle = it },
+                                label = { Text("Job title (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            WeekdaySelectorRow(
+                                daysMask = workDaysMask,
+                                onDaysMaskChange = { workDaysMask = it },
+                                label = "Workdays",
+                                showPresets = false
+                            )
+                            TimeAdjusterRow(label = "Shift start", minutesOfDay = shiftStart, onMinutesChange = { shiftStart = it })
+                            TimeAdjusterRow(label = "Shift end", minutesOfDay = shiftEnd, onMinutesChange = { shiftEnd = it })
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Commute: $commute min", style = MaterialTheme.typography.bodyMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(onClick = { commute = (commute - 5).coerceAtLeast(0) }) { Text("-5m") }
+                                    OutlinedButton(onClick = { commute = (commute + 5).coerceAtMost(180) }) { Text("+5m") }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Include recurring college classes", style = MaterialTheme.typography.titleSmall)
+                            Switch(checked = includeClasses, onCheckedChange = { includeClasses = it })
+                        }
+
+                        if (includeClasses) {
+                            OutlinedTextField(
+                                value = schoolName,
+                                onValueChange = { schoolName = it },
+                                label = { Text("School or university") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Travel to class: $classCommute min", style = MaterialTheme.typography.bodyMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(onClick = { classCommute = (classCommute - 5).coerceAtLeast(0) }) { Text("-5m") }
+                                    OutlinedButton(onClick = { classCommute = (classCommute + 5).coerceAtMost(120) }) { Text("+5m") }
+                                }
+                            }
+
+                            draftClasses.forEachIndexed { idx, cls ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cls.name, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                "${TimeFormatting.formatMinutesOfDay(cls.startTimeMinutes)} • ${WeekdaySchedule.formatDaysShort(cls.daysMask)} ${if (cls.location.isNotBlank()) "• ${cls.location}" else ""}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(onClick = { draftClasses.removeAt(idx) }) { Text("Remove") }
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = newClassName,
+                                onValueChange = { newClassName = it },
+                                label = { Text("Add a class") },
+                                placeholder = { Text("e.g., Biology 101") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = newClassLoc,
+                                onValueChange = { newClassLoc = it },
+                                label = { Text("Building & room") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            TimeAdjusterRow(label = "Class start", minutesOfDay = newClassStart, onMinutesChange = { newClassStart = it })
+                            WeekdaySelectorRow(
+                                daysMask = newClassDays,
+                                onDaysMaskChange = { newClassDays = it },
+                                label = "Class days",
+                                showPresets = false
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (newClassName.isNotBlank()) {
+                                        draftClasses.add(
+                                            CollegeClassDraft(
+                                                name = newClassName.trim(),
+                                                location = newClassLoc.trim(),
+                                                startTimeMinutes = newClassStart,
+                                                durationMinutes = newClassDuration,
+                                                daysMask = newClassDays
+                                            )
+                                        )
+                                        newClassName = ""
+                                        newClassLoc = ""
+                                    }
+                                },
+                                enabled = newClassName.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Add Class to Weekly Schedule")
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Breakfast & meal planning", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Optional daily breakfast ideas on Home & Schedule",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = mealPlanningEnabled, onCheckedChange = { mealPlanningEnabled = it })
+                        }
+
+                        if (mealPlanningEnabled) {
+                            Text("Favorite breakfast options", style = MaterialTheme.typography.labelLarge)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                favoriteBreakfasts.forEach { meal ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { favoriteBreakfasts.remove(meal) },
+                                        label = { Text("$meal ×") }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = newFavoriteMeal,
+                                    onValueChange = { newFavoriteMeal = it },
+                                    placeholder = { Text("Add favorite breakfast") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val clean = newFavoriteMeal.trim()
+                                        if (clean.isNotEmpty() && favoriteBreakfasts.none { it.equals(clean, ignoreCase = true) }) {
+                                            favoriteBreakfasts.add(clean)
+                                            newFavoriteMeal = ""
+                                        }
+                                    },
+                                    enabled = newFavoriteMeal.isNotBlank()
+                                ) { Text("Add") }
+                            }
+                            OutlinedTextField(
+                                value = mealNote,
+                                onValueChange = { mealNote = it },
+                                label = { Text("Meal or dietary preference (optional)") },
+                                placeholder = { Text("e.g., High protein, dairy-free, quick 10m meals") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Text("Reminders & Check-Ins", style = MaterialTheme.typography.labelLarge)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Morning routine check-in", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = morningReminder, onCheckedChange = { morningReminder = it })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Nighttime wind-down cue", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = nightReminder, onCheckedChange = { nightReminder = it })
+                        }
+                        if (nightReminder) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(30, 45, 60).forEach { lead ->
+                                    FilterChip(
+                                        selected = windDownLead == lead,
+                                        onClick = { windDownLead = lead },
+                                        label = { Text("${lead}m before bed") }
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Leave-by work & class alerts", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = leaveByReminder, onCheckedChange = { leaveByReminder = it })
+                        }
+
+                        Text("Wake-up alarm challenge", style = MaterialTheme.typography.labelLarge)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -530,10 +1019,6 @@ fun OnboardingWizardDialog(
                                 )
                             }
                         }
-                        Text(
-                            text = "Challenge difficulty",
-                            style = MaterialTheme.typography.labelLarge
-                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ChallengeDifficulty.entries.forEach { diff ->
                                 FilterChip(
@@ -543,33 +1028,12 @@ fun OnboardingWizardDialog(
                                 )
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Load ${lifestyle.label} starter schedule",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Replaces sample items with tasks tailored to your lifestyle",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = applyTemplate,
-                                onCheckedChange = { applyTemplate = it }
-                            )
-                        }
                     }
                 }
             }
         },
         confirmButton = {
-            if (step < 2) {
+            if (step < totalSteps - 1) {
                 Button(
                     onClick = { step++ },
                     enabled = step != 1 || sleepAssessment.isValid
@@ -579,20 +1043,60 @@ fun OnboardingWizardDialog(
             } else {
                 Button(
                     onClick = {
+                        // Include any typed-but-not-yet-added class seamlessly
+                        val finalClasses = draftClasses.toMutableList()
+                        if (includeClasses && newClassName.isNotBlank()) {
+                            finalClasses.add(
+                                CollegeClassDraft(
+                                    name = newClassName.trim(),
+                                    location = newClassLoc.trim(),
+                                    startTimeMinutes = newClassStart,
+                                    durationMinutes = newClassDuration,
+                                    daysMask = newClassDays
+                                )
+                            )
+                        }
                         onComplete(
-                            userName,
-                            lifestyle,
-                            bedtimeMinutes,
-                            wakeTimeMinutes,
-                            challengeType,
-                            difficulty,
-                            applyTemplate
+                            PersonalSetupRequest(
+                                userName = userName.trim().ifBlank { "Friend" },
+                                lifestyle = lifestyle,
+                                startFreshRemoveSamples = startFresh,
+                                resetDemoStatsIfUntouched = canResetDemoStats && resetDemoStats,
+                                bedtimeMinutes = bedtimeMinutes,
+                                wakeTimeMinutes = wakeTimeMinutes,
+                                createPersonalRoutines = createRoutines,
+                                morningStartMinutes = morningStartMinutes,
+                                morningSteps = morningSteps.toList(),
+                                nightStartMinutes = nightStartMinutes,
+                                nightSteps = nightSteps.toList(),
+                                includeWorkSchedule = includeWork,
+                                workplace = workplace,
+                                jobTitle = jobTitle,
+                                shiftStartMinutes = shiftStart,
+                                shiftEndMinutes = shiftEnd,
+                                commuteMinutes = commute,
+                                workDaysMask = workDaysMask,
+                                includeClassSchedule = includeClasses,
+                                schoolName = schoolName,
+                                classCommuteMinutes = classCommute,
+                                classes = finalClasses,
+                                mealPlanningEnabled = mealPlanningEnabled,
+                                favoriteBreakfasts = favoriteBreakfasts.toList(),
+                                mealPreferencesNote = mealNote,
+                                alarmChallengeType = challengeType,
+                                challengeDifficulty = difficulty,
+                                morningReminderEnabled = morningReminder,
+                                nightReminderEnabled = nightReminder,
+                                windDownLeadMinutes = windDownLead,
+                                leaveByReminderEnabled = leaveByReminder
+                            )
                         )
                         onDismiss()
                     },
-                    enabled = sleepAssessment.isValid
+                    enabled = sleepAssessment.isValid,
+                    modifier = Modifier.testTag("save_personal_setup_button")
                 ) {
-                    Text("Save Setup")
+                    Text("Save My Setup")
                 }
             }
         },

@@ -50,22 +50,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.domain.PlanTimelineItem
-import com.example.domain.ScheduleEngine
+import androidx.compose.material.icons.filled.Edit
+import com.example.domain.model.LifeTask
+import com.example.domain.model.TaskRecurrence
+import com.example.domain.scheduling.PlanTimelineItem
+import com.example.domain.scheduling.TimeFormatting
+import com.example.domain.scheduling.WeekdaySchedule
 import com.example.ui.LifeUiState
+import com.example.ui.components.SampleBadge
 import com.example.ui.components.taskCategoryColor
 
 @Composable
 fun ScheduleScreen(
     uiState: LifeUiState,
     onToggleTask: (Long) -> Unit,
+    onEditTask: (LifeTask) -> Unit,
     onShiftFlexibleTasks: (Int) -> Unit,
     onAddScheduledTask: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val todayIdx = remember { ScheduleEngine.currentWeekdayIndexMonZero() }
-    var selectedDayIdx by remember { mutableIntStateOf(todayIdx) }
-    val timeline = uiState.todaysPlan.timeline
+    val todayIdx = uiState.todayWeekdayIndex
+    var selectedDayIdx by remember(todayIdx) { mutableIntStateOf(todayIdx) }
+    val selectedDayPlan = uiState.planForWeekday(selectedDayIdx)
+    val timeline = selectedDayPlan.timeline
     val prefs = uiState.preferences
 
     Box(
@@ -113,7 +120,7 @@ fun ScheduleScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    ScheduleEngine.WEEKDAY_SHORT.forEachIndexed { idx, label ->
+                    TimeFormatting.WEEKDAY_SHORT.forEachIndexed { idx, label ->
                         val isSelected = idx == selectedDayIdx
                         val isToday = idx == todayIdx
                         Surface(
@@ -176,29 +183,31 @@ fun ScheduleScreen(
                             .padding(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Restaurant,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                        if (prefs.mealPlanningEnabled) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Restaurant,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "${TimeFormatting.WEEKDAY_SHORT[selectedDayIdx]} Breakfast",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "${ScheduleEngine.WEEKDAY_SHORT[selectedDayIdx]} Breakfast",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = prefs.breakfastPlan.getOrElse(selectedDayIdx) { "Flexible" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = prefs.breakfastPlan.getOrElse(selectedDayIdx) { "Flexible" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -212,7 +221,7 @@ fun ScheduleScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "${ScheduleEngine.WEEKDAY_SHORT[selectedDayIdx]} Outfit",
+                                    text = "${TimeFormatting.WEEKDAY_SHORT[selectedDayIdx]} Outfit",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -302,12 +311,14 @@ fun ScheduleScreen(
                 }
             } else {
                 itemsIndexed(timeline, key = { _, item -> item.taskId }) { index, item ->
-                    val isCurrent = uiState.todaysPlan.currentItem?.taskId == item.taskId
+                    val isCurrent = selectedDayIdx == todayIdx && uiState.todaysPlan.currentItem?.taskId == item.taskId
+                    val rawTask = uiState.allTasks.firstOrNull { it.id == item.taskId }
                     TimelineRowCard(
                         item = item,
                         isCurrent = isCurrent,
                         isLast = index == timeline.lastIndex,
-                        onToggle = { onToggleTask(item.taskId) }
+                        onToggle = { onToggleTask(item.taskId) },
+                        onEdit = { if (rawTask != null) onEditTask(rawTask) }
                     )
                 }
             }
@@ -320,7 +331,8 @@ private fun TimelineRowCard(
     item: PlanTimelineItem,
     isCurrent: Boolean,
     isLast: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    onEdit: () -> Unit
 ) {
     val accent = taskCategoryColor(item.category)
 
@@ -334,13 +346,13 @@ private fun TimelineRowCard(
             horizontalAlignment = Alignment.End
         ) {
             Text(
-                text = ScheduleEngine.formatMinutesOfDay(item.startTimeMinutes),
+                text = TimeFormatting.formatMinutesOfDay(item.startTimeMinutes),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = ScheduleEngine.formatDurationShort(item.estimatedMinutes),
+                text = TimeFormatting.formatDurationShort(item.estimatedMinutes),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
@@ -413,12 +425,19 @@ private fun TimelineRowCard(
                             color = if (item.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant
                             else MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (item.isSampleData) {
+                            SampleBadge()
+                        }
                     }
                     val subtitle = buildString {
                         if (item.routineName != null) append("${item.routineName} • ")
                         append(item.category.label)
+                        if (item.recurrence == TaskRecurrence.WEEKLY) {
+                            append(" • ${WeekdaySchedule.formatDaysShort(item.daysMask)}")
+                        }
                         if (item.locationOrNote.isNotBlank()) append(" • ${item.locationOrNote}")
                     }
                     Text(
@@ -427,6 +446,18 @@ private fun TimelineRowCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit ${item.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 

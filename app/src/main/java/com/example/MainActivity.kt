@@ -47,7 +47,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,15 +56,16 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.data.local.LifeDatabase
-import com.example.data.local.RoutineEntity
-import com.example.data.local.TaskEntity
-import com.example.data.local.UserPreferencesStore
-import com.example.data.repository.LifeRepository
-import com.example.domain.NotificationHelper
+import com.example.domain.model.LifeRoutine
+import com.example.domain.model.LifeTask
+import com.example.domain.platform.AppRestrictionGateway
+import com.example.domain.platform.NotificationGateway
+import com.example.domain.scheduling.WeekdaySchedule
+import com.example.platform.android.AndroidAppContainer
 import com.example.ui.LifeViewModel
 import com.example.ui.components.AlarmChallengeDialog
-import com.example.ui.components.OnboardingWizardDialog
+import com.example.ui.components.ClearSampleDataDialog
+import com.example.ui.components.PersonalSetupWizardDialog
 import com.example.ui.components.RoutineEditorDialog
 import com.example.ui.components.TaskEditorDialog
 import com.example.ui.screens.HomeScreen
@@ -107,51 +107,67 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val database = LifeDatabase.getInstance(applicationContext)
-        val prefsStore = UserPreferencesStore(applicationContext)
-        val repository = LifeRepository(
-            taskDao = database.taskDao(),
-            routineDao = database.routineDao(),
-            preferencesStore = prefsStore
-        )
+        val appContainer = AndroidAppContainer(applicationContext)
 
         setContent {
             val viewModel: LifeViewModel = viewModel(
-                factory = LifeViewModel.Factory(repository)
+                factory = LifeViewModel.Factory(
+                    coordinator = appContainer.coordinator,
+                    clockProvider = appContainer.clockProvider
+                )
             )
-            LifeAppRoot(viewModel = viewModel)
+            LifeAppRoot(
+                viewModel = viewModel,
+                notificationGateway = appContainer.notificationGateway,
+                appRestrictionGateway = appContainer.appRestrictionGateway
+            )
         }
     }
 }
 
 @Composable
-private fun LifeAppRoot(viewModel: LifeViewModel) {
+private fun LifeAppRoot(
+    viewModel: LifeViewModel,
+    notificationGateway: NotificationGateway,
+    appRestrictionGateway: AppRestrictionGateway
+) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val navController = rememberNavController()
-    val context = LocalContext.current
 
     // Modal editors & interactive dialogs
     var showTaskDialog by remember { mutableStateOf(false) }
-    var editingTask by remember { mutableStateOf<TaskEntity?>(null) }
+    var editingTask by remember { mutableStateOf<LifeTask?>(null) }
     var targetRoutineIdForNewStep by remember { mutableStateOf<Long?>(null) }
 
     var showRoutineDialog by remember { mutableStateOf(false) }
-    var editingRoutine by remember { mutableStateOf<RoutineEntity?>(null) }
+    var editingRoutine by remember { mutableStateOf<LifeRoutine?>(null) }
 
     var showAlarmChallenge by remember { mutableStateOf(false) }
     var showOnboarding by remember { mutableStateOf(false) }
+    var showClearSampleDialog by remember { mutableStateOf(false) }
 
     val sendNotificationAction: () -> Unit = {
+        val prefs = uiState.preferences
         val current = uiState.todaysPlan.currentItem
-        val title = "Good morning! Time to get ready."
-        val body = if (current != null) {
-            "Current focus: ${current.title} (${current.estimatedMinutes} min)"
+        val leaveBy = uiState.dailyBriefing.leaveByLabel
+        val title = if (prefs.morningReminderEnabled) {
+            "Life check-in for ${prefs.userName}"
         } else {
-            "Open Life to check your schedule and daily progress."
+            "Life schedule update"
         }
-        val sent = NotificationHelper.postRoutineCheckIn(context, title, body)
+        val body = buildString {
+            if (current != null) {
+                append("Current focus: ${current.title} (${current.estimatedMinutes} min)")
+            } else {
+                append("Open Life to check your schedule and daily progress.")
+            }
+            if (prefs.leaveByReminderEnabled && !leaveBy.isNullOrBlank()) {
+                append(" • $leaveBy")
+            }
+        }
+        val sent = notificationGateway.postRoutineCheckIn(title, body)
         viewModel.showMessage(
             if (sent) "Routine check-in notification sent"
             else "Enable notification permission in Settings to receive check-ins"
@@ -171,7 +187,7 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
 
     val triggerNotificationCheckIn: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !NotificationHelper.hasNotificationPermission(context)
+            !notificationGateway.hasNotificationPermission()
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
@@ -276,6 +292,7 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                                     onOpenRoutines = { navigateTo(ROUTE_ROUTINES) },
                                     onOpenProfile = { navigateTo(ROUTE_PROFILE) },
                                     onOpenOnboarding = { showOnboarding = true },
+                                    onClearSampleDataClick = { showClearSampleDialog = true },
                                     onDismissOnboardingBanner = { viewModel.dismissOnboardingBanner() },
                                     onLaunchAlarmChallenge = { showAlarmChallenge = true },
                                     onAddTaskClick = {
@@ -290,6 +307,11 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                                 ScheduleScreen(
                                     uiState = uiState,
                                     onToggleTask = { viewModel.toggleTaskCompletion(it) },
+                                    onEditTask = { task ->
+                                        editingTask = task
+                                        targetRoutineIdForNewStep = task.routineId
+                                        showTaskDialog = true
+                                    },
                                     onShiftFlexibleTasks = { viewModel.shiftFlexibleSchedule(it) },
                                     onAddScheduledTask = {
                                         editingTask = null
@@ -345,16 +367,25 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                                     onDeleteTask = { viewModel.deleteTask(it) },
                                     onToggleTask = { viewModel.toggleTaskCompletion(it) },
                                     onUpdateBreakfast = { day, meal -> viewModel.updateBreakfastForDay(day, meal) },
+                                    onUpdateMealSettings = { enabled, favs, note ->
+                                        viewModel.updateMealSettings(enabled, favs, note)
+                                    },
+                                    onAddFavoriteBreakfast = { viewModel.addFavoriteBreakfast(it) },
+                                    onRemoveFavoriteBreakfast = { viewModel.removeFavoriteBreakfast(it) },
                                     onUpdateOutfit = { day, rule -> viewModel.updateOutfitForDay(day, rule) },
                                     onToggleBringItem = { viewModel.toggleBringItem(it) },
                                     onAddBringItem = { viewModel.addBringItem(it) },
                                     onRemoveBringItem = { viewModel.removeBringItem(it) },
-                                    onUpdateWorkProfile = { wp, jt, s, e, c ->
-                                        viewModel.updateWorkProfile(wp, jt, s, e, c)
+                                    onUpdateWorkProfile = { wp, jt, s, e, c, daysMask, sync ->
+                                        viewModel.updateWorkProfile(wp, jt, s, e, c, daysMask, sync)
                                     },
                                     onUpdateStudentProfile = { sc, cl, loc, t, c ->
                                         viewModel.updateStudentProfile(sc, cl, loc, t, c)
-                                    }
+                                    },
+                                    onSaveCollegeClass = { id, name, loc, start, dur, mask, rem ->
+                                        viewModel.saveCollegeClass(id, name, loc, start, dur, mask, rem)
+                                    },
+                                    onDeleteCollegeClass = { viewModel.deleteTask(it) }
                                 )
                             }
                             composable(ROUTE_REWARDS) {
@@ -371,6 +402,9 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                                     onUpdateRestrictedApps = { apps, override ->
                                         viewModel.updateRestrictedApps(apps, override)
                                     },
+                                    onOpenSleepFocusSettings = {
+                                        appRestrictionGateway.openSleepFocusSettings()
+                                    },
                                     onUpdateAlarmChallenge = { type, diff ->
                                         viewModel.updateAlarmChallenge(type, diff)
                                     },
@@ -382,9 +416,13 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                                             viewModel.updateNotificationsEnabled(false)
                                         }
                                     },
+                                    onUpdateReminderSettings = { morning, night, lead, leaveBy ->
+                                        viewModel.updateReminderSettings(morning, night, lead, leaveBy)
+                                    },
+                                    onUpdateDailyXpGoal = { viewModel.updateDailyXpGoal(it) },
                                     onSendCheckInNotification = triggerNotificationCheckIn,
                                     onResetToday = { viewModel.resetToday() },
-                                    onClearSampleData = { viewModel.clearSampleData() },
+                                    onClearSampleData = { showClearSampleDialog = true },
                                     onReloadSampleData = { viewModel.reseedSampleData() }
                                 )
                             }
@@ -393,16 +431,31 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                 }
             }
 
+            if (showClearSampleDialog) {
+                ClearSampleDataDialog(
+                    personalItemCount = uiState.personalItemCount,
+                    sampleItemCount = uiState.sampleItemCount,
+                    canResetDemoStats = uiState.canResetDemoStats,
+                    onDismiss = { showClearSampleDialog = false },
+                    onConfirm = { resetDemoStats ->
+                        viewModel.clearSampleData(resetDemoStats)
+                    }
+                )
+            }
+
             if (showTaskDialog) {
+                val initialDaysMask = editingTask?.let { uiState.preferences.taskWeekdays[it.id] }
+                    ?: WeekdaySchedule.ALL_DAYS
                 TaskEditorDialog(
                     initialTask = editingTask,
                     fixedRoutineId = targetRoutineIdForNewStep,
+                    initialDaysMask = initialDaysMask,
                     onDismiss = {
                         showTaskDialog = false
                         editingTask = null
                         targetRoutineIdForNewStep = null
                     },
-                    onSave = { id, title, desc, rId, cat, prio, rec, time, est, xp, fixed, loc, rem ->
+                    onSave = { id, title, desc, rId, cat, prio, rec, time, est, xp, fixed, loc, rem, daysMask ->
                         viewModel.saveTask(
                             existingId = id,
                             title = title,
@@ -416,7 +469,8 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                             xpReward = xp,
                             isFixedCommitment = fixed,
                             locationOrNote = loc,
-                            reminderEnabled = rem
+                            reminderEnabled = rem,
+                            daysMask = daysMask
                         )
                     }
                 )
@@ -429,8 +483,8 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
                         showRoutineDialog = false
                         editingRoutine = null
                     },
-                    onSave = { id, name, desc, cat, startTime, xp ->
-                        viewModel.saveRoutine(id, name, desc, cat, startTime, xp)
+                    onSave = { id, name, desc, cat, startTime, xp, daysMask ->
+                        viewModel.saveRoutine(id, name, desc, cat, startTime, xp, daysMask)
                     }
                 )
             }
@@ -450,11 +504,12 @@ private fun LifeAppRoot(viewModel: LifeViewModel) {
             }
 
             if (showOnboarding) {
-                OnboardingWizardDialog(
+                PersonalSetupWizardDialog(
                     initialPrefs = uiState.preferences,
+                    canResetDemoStats = uiState.canResetDemoStats,
                     onDismiss = { showOnboarding = false },
-                    onComplete = { name, life, bed, wake, challenge, diff, applyTemplate ->
-                        viewModel.saveOnboarding(name, life, bed, wake, challenge, diff, applyTemplate)
+                    onComplete = { request ->
+                        viewModel.completePersonalSetup(request)
                     }
                 )
             }

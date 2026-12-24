@@ -6,105 +6,10 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
-
-enum class RoutineCategory(val label: String) {
-    MORNING("Morning"),
-    NIGHTTIME("Nighttime"),
-    WORK("Work"),
-    SCHOOL("School"),
-    CUSTOM("Custom");
-
-    companion object {
-        fun fromName(name: String): RoutineCategory =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: CUSTOM
-    }
-}
-
-enum class TaskCategory(val label: String) {
-    ROUTINE("Routine"),
-    WORK("Work"),
-    SCHOOL("School"),
-    HOUSEHOLD("Household"),
-    PERSONAL("Personal"),
-    MEAL("Meal"),
-    WELLNESS("Wellness");
-
-    companion object {
-        fun fromName(name: String): TaskCategory =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: PERSONAL
-    }
-}
-
-enum class TaskPriority(val label: String, val weight: Int) {
-    HIGH("High", 3),
-    MEDIUM("Medium", 2),
-    LOW("Low", 1);
-
-    companion object {
-        fun fromName(name: String): TaskPriority =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
-    }
-}
-
-enum class TaskRecurrence(val label: String) {
-    ONCE("One-time"),
-    DAILY("Daily"),
-    WEEKLY("Weekly"),
-    MONTHLY("Monthly"),
-    CUSTOM("Custom");
-
-    companion object {
-        fun fromName(name: String): TaskRecurrence =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: DAILY
-    }
-}
-
-enum class LifestyleType(val label: String, val subtitle: String) {
-    WORKING("Working", "Traditional or shift-based workday"),
-    STUDENT("Student", "Classes, study blocks, and assignments"),
-    WORKING_AND_STUDYING("Working & Studying", "Balancing shifts and school deadlines"),
-    HOUSEHOLD("Managing a Household", "Home routines, errands, and family flow"),
-    FLEXIBLE("Flexible / Between Jobs", "Self-paced structure and personal goals"),
-    OTHER("Custom Lifestyle", "Build your own daily rhythm");
-
-    companion object {
-        fun fromName(name: String): LifestyleType =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: WORKING
-    }
-}
-
-enum class AlarmChallengeType(val label: String, val description: String) {
-    MATH("Math Problem", "Solve arithmetic equations to dismiss"),
-    MEMORY("Memory Tiles", "Repeat a highlighted tile pattern"),
-    SEQUENCE("Number Sequence", "Tap numbers in ascending order");
-
-    companion object {
-        fun fromName(name: String): AlarmChallengeType =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MATH
-    }
-}
-
-enum class ChallengeDifficulty(val label: String) {
-    EASY("Easy"),
-    MEDIUM("Medium"),
-    HARD("Hard");
-
-    companion object {
-        fun fromName(name: String): ChallengeDifficulty =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: MEDIUM
-    }
-}
-
-enum class AppThemeMode(val label: String) {
-    SYSTEM("System"),
-    LIGHT("Light"),
-    DARK("Dark");
-
-    companion object {
-        fun fromName(name: String): AppThemeMode =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: SYSTEM
-    }
-}
+import com.example.domain.model.RoutineCategory
+import com.example.domain.model.TaskCategory
+import com.example.domain.model.TaskPriority
+import com.example.domain.model.TaskRecurrence
 
 @Entity(tableName = "routines")
 data class RoutineEntity(
@@ -158,16 +63,4 @@ data class RoutineWithTasks(
         entityColumn = "routineId"
     )
     val tasks: List<TaskEntity>
-) {
-    val sortedTasks: List<TaskEntity>
-        get() = tasks.sortedWith(compareBy<TaskEntity> { it.sortOrder }.thenBy { it.id })
-
-    val totalEstimatedMinutes: Int
-        get() = tasks.sumOf { it.estimatedMinutes }
-
-    val completedCount: Int
-        get() = tasks.count { it.isCompletedToday }
-
-    val isFullyCompleted: Boolean
-        get() = tasks.isNotEmpty() && completedCount == tasks.size
-}
+)

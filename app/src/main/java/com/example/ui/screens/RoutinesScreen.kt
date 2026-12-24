@@ -63,12 +63,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.RoutineCategory
-import com.example.data.local.RoutineEntity
-import com.example.data.local.RoutineWithTasks
-import com.example.data.local.TaskEntity
-import com.example.domain.ScheduleEngine
+import com.example.domain.model.LifeRoutine
+import com.example.domain.model.LifeTask
+import com.example.domain.model.RoutineCategory
+import com.example.domain.model.RoutineSchedule
+import com.example.domain.scheduling.TimeFormatting
+import com.example.domain.scheduling.WeekdaySchedule
 import com.example.ui.LifeUiState
+import com.example.ui.components.SampleBadge
 import com.example.ui.components.routineCategoryColor
 import com.example.ui.components.routineCategoryIcon
 
@@ -76,11 +78,11 @@ import com.example.ui.components.routineCategoryIcon
 fun RoutinesScreen(
     uiState: LifeUiState,
     onCreateRoutine: () -> Unit,
-    onEditRoutine: (RoutineEntity) -> Unit,
+    onEditRoutine: (LifeRoutine) -> Unit,
     onDeleteRoutine: (Long) -> Unit,
     onToggleRoutineEnabled: (Long) -> Unit,
     onAddStepToRoutine: (Long) -> Unit,
-    onEditTask: (TaskEntity) -> Unit,
+    onEditTask: (LifeTask) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onToggleTask: (Long) -> Unit,
     onReorderStep: (routineId: Long, taskId: Long, moveUp: Boolean) -> Unit,
@@ -92,7 +94,7 @@ fun RoutinesScreen(
 
     val filteredRoutines = remember(uiState.routines, selectedCategory) {
         if (selectedCategory == null) uiState.routines
-        else uiState.routines.filter { RoutineCategory.fromName(it.routine.category) == selectedCategory }
+        else uiState.routines.filter { it.routine.category == selectedCategory }
     }
 
     val activeRunnerRoutine = uiState.routines.firstOrNull { it.routine.id == activeRunnerRoutineId }
@@ -173,7 +175,7 @@ fun RoutinesScreen(
                                 color = Color(0xFFCED8F8)
                             )
                             Text(
-                                text = "${ScheduleEngine.formatMinutesOfDay(uiState.preferences.bedtimeMinutes)} – ${ScheduleEngine.formatMinutesOfDay(uiState.preferences.wakeTimeMinutes)} (${uiState.sleepAssessment.formattedDuration})",
+                                text = "${TimeFormatting.formatMinutesOfDay(uiState.preferences.bedtimeMinutes)} – ${TimeFormatting.formatMinutesOfDay(uiState.preferences.wakeTimeMinutes)} (${uiState.sleepAssessment.formattedDuration})",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = Color.White
                             )
@@ -264,20 +266,20 @@ fun RoutinesScreen(
 
 @Composable
 private fun RoutineCard(
-    routineWithTasks: RoutineWithTasks,
+    routineWithTasks: RoutineSchedule,
     onStartFocus: () -> Unit,
     onToggleEnabled: () -> Unit,
     onEditRoutine: () -> Unit,
     onDeleteRoutine: () -> Unit,
     onAddStep: () -> Unit,
     onToggleStep: (Long) -> Unit,
-    onEditStep: (TaskEntity) -> Unit,
+    onEditStep: (LifeTask) -> Unit,
     onDeleteStep: (Long) -> Unit,
     onMoveStep: (taskId: Long, moveUp: Boolean) -> Unit
 ) {
     val routine = routineWithTasks.routine
-    val steps = routineWithTasks.sortedTasks
-    val category = RoutineCategory.fromName(routine.category)
+    val steps = routineWithTasks.sortedSteps
+    val category = routine.category
     val accent = routineCategoryColor(category)
     val progress = if (steps.isEmpty()) 0f else routineWithTasks.completedCount.toFloat() / steps.size.toFloat()
 
@@ -315,12 +317,20 @@ private fun RoutineCard(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = routine.name,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (routine.isSampleData) {
+                            SampleBadge()
+                        }
+                    }
                     Text(
-                        text = routine.name,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "${ScheduleEngine.formatMinutesOfDay(routine.startTimeMinutes)} • ${ScheduleEngine.formatDurationShort(routineWithTasks.totalEstimatedMinutes)} • +${routine.xpReward} XP bonus",
+                        text = "${TimeFormatting.formatMinutesOfDay(routine.startTimeMinutes)} • ${WeekdaySchedule.formatDaysShort(routine.daysMask)} • ${TimeFormatting.formatDurationShort(routineWithTasks.totalEstimatedMinutes)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -407,13 +417,21 @@ private fun RoutineCard(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = step.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textDecoration = if (step.isCompletedToday) TextDecoration.LineThrough else TextDecoration.None,
-                                    color = if (step.isCompletedToday) MaterialTheme.colorScheme.onSurfaceVariant
-                                    else MaterialTheme.colorScheme.onSurface
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = step.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textDecoration = if (step.isCompletedToday) TextDecoration.LineThrough else TextDecoration.None,
+                                        color = if (step.isCompletedToday) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (step.isSampleData) {
+                                        SampleBadge()
+                                    }
+                                }
                                 Text(
                                     text = "${step.estimatedMinutes} min • +${step.xpReward} XP",
                                     style = MaterialTheme.typography.labelSmall,
@@ -479,11 +497,11 @@ private fun RoutineCard(
  */
 @Composable
 private fun GuidedRoutineFocusDialog(
-    routineWithTasks: RoutineWithTasks,
+    routineWithTasks: RoutineSchedule,
     onCompleteStep: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val steps = routineWithTasks.sortedTasks
+    val steps = routineWithTasks.sortedSteps
     val remaining = steps.filterNot { it.isCompletedToday }
     val current = remaining.firstOrNull()
     val next = remaining.drop(1).firstOrNull()

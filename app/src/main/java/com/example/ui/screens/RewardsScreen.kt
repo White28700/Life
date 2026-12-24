@@ -39,7 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.domain.AchievementBadge
+import com.example.domain.rewards.AchievementBadge
 import com.example.ui.LifeUiState
 import com.example.ui.theme.SuccessMoss
 import com.example.ui.theme.XpAmber

@@ -52,13 +52,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.local.RoutineCategory
-import com.example.data.local.RoutineEntity
-import com.example.data.local.TaskCategory
-import com.example.data.local.TaskEntity
-import com.example.data.local.TaskPriority
-import com.example.data.local.TaskRecurrence
-import com.example.domain.ScheduleEngine
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
+import com.example.domain.model.LifeRoutine
+import com.example.domain.model.LifeTask
+import com.example.domain.model.RoutineCategory
+import com.example.domain.model.TaskCategory
+import com.example.domain.model.TaskPriority
+import com.example.domain.model.TaskRecurrence
+import com.example.domain.scheduling.TimeFormatting
+import com.example.domain.scheduling.WeekdaySchedule
 import com.example.ui.theme.HouseholdOlive
 import com.example.ui.theme.MorningWarm
 import com.example.ui.theme.NightIndigo
@@ -66,6 +69,7 @@ import com.example.ui.theme.SchoolViolet
 import com.example.ui.theme.SuccessMoss
 import com.example.ui.theme.WorkTeal
 import com.example.ui.theme.XpAmber
+import com.example.ui.theme.XpGold
 
 fun taskCategoryIcon(category: TaskCategory): ImageVector = when (category) {
     TaskCategory.ROUTINE -> Icons.Filled.SelfImprovement
@@ -103,6 +107,189 @@ fun routineCategoryColor(category: RoutineCategory): Color = when (category) {
     RoutineCategory.CUSTOM -> SuccessMoss
 }
 
+/**
+ * Distinct, non-intrusive badge marking auto-seeded sample records vs. user-created personal items.
+ */
+@Composable
+fun SampleBadge(
+    label: String = "Sample",
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = XpGold.copy(alpha = 0.28f),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF6B4300),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+    }
+}
+
+/**
+ * Accessible Mon-Sun recurring weekday picker with quick preset chips.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WeekdaySelectorRow(
+    daysMask: Int,
+    onDaysMaskChange: (Int) -> Unit,
+    label: String = "Repeats every week on",
+    showPresets: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = WeekdaySchedule.formatDaysShort(daysMask),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            TimeFormatting.WEEKDAY_SHORT.forEachIndexed { idx, shortName ->
+                val selected = WeekdaySchedule.isScheduledOnDay(daysMask, idx)
+                FilterChip(
+                    selected = selected,
+                    onClick = { onDaysMaskChange(WeekdaySchedule.toggleDay(daysMask, idx)) },
+                    label = { Text(shortName) }
+                )
+            }
+        }
+        if (showPresets) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(onClick = { onDaysMaskChange(WeekdaySchedule.WEEKDAYS) }) {
+                    Text("Mon–Fri")
+                }
+                OutlinedButton(onClick = { onDaysMaskChange(WeekdaySchedule.MWF) }) {
+                    Text("MWF")
+                }
+                OutlinedButton(onClick = { onDaysMaskChange(WeekdaySchedule.TTH) }) {
+                    Text("Tue/Thu")
+                }
+                OutlinedButton(onClick = { onDaysMaskChange(WeekdaySchedule.ALL_DAYS) }) {
+                    Text("Daily")
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Confirmation dialog for safely clearing ONLY sample records while protecting personal data & earned progress.
+ */
+@Composable
+fun ClearSampleDataDialog(
+    personalItemCount: Int,
+    sampleItemCount: Int,
+    canResetDemoStats: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (resetDemoStatsIfUntouched: Boolean) -> Unit
+) {
+    var resetDemoStats by remember(canResetDemoStats) { mutableStateOf(canResetDemoStats) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Remove Sample Data?",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Life will remove $sampleItemCount sample item(s) and stop auto-loading sample schedules on future launches. Your $personalItemCount personal item(s) will stay completely untouched.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (canResetDemoStats) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = resetDemoStats,
+                                onCheckedChange = { resetDemoStats = it }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Reset starter demo XP & streak to 0",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Available only before you earn personal XP",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Your personal XP and streaks are protected and will not be reset.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(canResetDemoStats && resetDemoStats)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("confirm_clear_sample_button")
+            ) {
+                Text("Remove Sample Only")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 @Composable
 fun TimeAdjusterRow(
     label: String,
@@ -130,7 +317,7 @@ fun TimeAdjusterRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = ScheduleEngine.formatMinutesOfDay(minutesOfDay),
+                    text = TimeFormatting.formatMinutesOfDay(minutesOfDay),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -163,8 +350,9 @@ fun TimeAdjusterRow(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskEditorDialog(
-    initialTask: TaskEntity? = null,
+    initialTask: LifeTask? = null,
     fixedRoutineId: Long? = null,
+    initialDaysMask: Int = WeekdaySchedule.ALL_DAYS,
     onDismiss: () -> Unit,
     onSave: (
         existingId: Long,
@@ -179,30 +367,25 @@ fun TaskEditorDialog(
         xpReward: Int,
         isFixedCommitment: Boolean,
         locationOrNote: String,
-        reminderEnabled: Boolean
+        reminderEnabled: Boolean,
+        daysMask: Int?
     ) -> Unit
 ) {
     var title by remember { mutableStateOf(initialTask?.title ?: "") }
     var description by remember { mutableStateOf(initialTask?.description ?: "") }
     var category by remember {
         mutableStateOf(
-            if (initialTask != null) TaskCategory.fromName(initialTask.category)
-            else if (fixedRoutineId != null) TaskCategory.ROUTINE
-            else TaskCategory.PERSONAL
+            initialTask?.category
+                ?: if (fixedRoutineId != null) TaskCategory.ROUTINE else TaskCategory.PERSONAL
         )
     }
     var priority by remember {
-        mutableStateOf(
-            if (initialTask != null) TaskPriority.fromName(initialTask.priority)
-            else TaskPriority.MEDIUM
-        )
+        mutableStateOf(initialTask?.priority ?: TaskPriority.MEDIUM)
     }
     var recurrence by remember {
-        mutableStateOf(
-            if (initialTask != null) TaskRecurrence.fromName(initialTask.recurrence)
-            else TaskRecurrence.DAILY
-        )
+        mutableStateOf(initialTask?.recurrence ?: TaskRecurrence.DAILY)
     }
+    var daysMask by remember { mutableIntStateOf(initialDaysMask) }
     var hasScheduledTime by remember {
         mutableStateOf(initialTask?.scheduledTimeMinutes != null || fixedRoutineId == null)
     }
@@ -220,14 +403,24 @@ fun TaskEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = when {
-                    initialTask != null -> "Edit Task"
-                    fixedRoutineId != null -> "Add Routine Step"
-                    else -> "New Task"
-                },
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = when {
+                        initialTask != null && resolvedRoutineId != null -> "Edit Routine Step"
+                        initialTask != null -> "Edit Task"
+                        fixedRoutineId != null -> "Add Routine Step"
+                        else -> "New Task"
+                    },
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                if (initialTask?.isSampleData == true) {
+                    Text(
+                        text = "Saving converts this sample item into your personal data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         },
         text = {
             Column(
@@ -239,7 +432,7 @@ fun TaskEditorDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Task name") },
+                    label = { Text(if (resolvedRoutineId != null) "Step name" else "Task name") },
                     placeholder = { Text("e.g., Wash dishes, Read 20 pages") },
                     singleLine = true,
                     modifier = Modifier
@@ -291,6 +484,14 @@ fun TaskEditorDialog(
                             )
                         }
                     }
+
+                    if (recurrence == TaskRecurrence.WEEKLY) {
+                        WeekdaySelectorRow(
+                            daysMask = daysMask,
+                            onDaysMaskChange = { daysMask = it },
+                            showPresets = true
+                        )
+                    }
                 }
 
                 Text(
@@ -338,7 +539,7 @@ fun TaskEditorDialog(
                                 )
                             }
                             IconButton(
-                                onClick = { estimatedMinutes = (estimatedMinutes + 5).coerceAtMost(240) },
+                                onClick = { estimatedMinutes = (estimatedMinutes + 5).coerceAtMost(480) },
                                 modifier = Modifier.size(40.dp)
                             ) {
                                 Icon(Icons.Filled.Add, contentDescription = "Increase duration")
@@ -459,7 +660,8 @@ fun TaskEditorDialog(
                         xpReward,
                         isFixedCommitment,
                         locationOrNote,
-                        reminderEnabled
+                        reminderEnabled,
+                        if (resolvedRoutineId == null && recurrence == TaskRecurrence.WEEKLY) daysMask else null
                     )
                     onDismiss()
                 },
@@ -480,7 +682,7 @@ fun TaskEditorDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoutineEditorDialog(
-    initialRoutine: RoutineEntity? = null,
+    initialRoutine: LifeRoutine? = null,
     onDismiss: () -> Unit,
     onSave: (
         existingId: Long,
@@ -488,27 +690,35 @@ fun RoutineEditorDialog(
         description: String,
         category: RoutineCategory,
         startTimeMinutes: Int,
-        xpReward: Int
+        xpReward: Int,
+        daysMask: Int
     ) -> Unit
 ) {
     var name by remember { mutableStateOf(initialRoutine?.name ?: "") }
     var description by remember { mutableStateOf(initialRoutine?.description ?: "") }
     var category by remember {
-        mutableStateOf(
-            if (initialRoutine != null) RoutineCategory.fromName(initialRoutine.category)
-            else RoutineCategory.CUSTOM
-        )
+        mutableStateOf(initialRoutine?.category ?: RoutineCategory.CUSTOM)
     }
     var startTimeMinutes by remember { mutableIntStateOf(initialRoutine?.startTimeMinutes ?: 420) }
     var xpReward by remember { mutableIntStateOf(initialRoutine?.xpReward ?: 25) }
+    var daysMask by remember { mutableIntStateOf(initialRoutine?.daysMask ?: WeekdaySchedule.ALL_DAYS) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = if (initialRoutine == null) "New Routine" else "Edit Routine",
-                style = MaterialTheme.typography.headlineSmall
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (initialRoutine == null) "New Routine" else "Edit Routine",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                if (initialRoutine?.isSampleData == true) {
+                    Text(
+                        text = "Saving converts this sample routine into your personal routine.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         },
         text = {
             Column(
@@ -560,6 +770,13 @@ fun RoutineEditorDialog(
                     onMinutesChange = { startTimeMinutes = it }
                 )
 
+                WeekdaySelectorRow(
+                    daysMask = daysMask,
+                    onDaysMaskChange = { daysMask = it },
+                    label = "Active days",
+                    showPresets = false
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -592,7 +809,8 @@ fun RoutineEditorDialog(
                         description,
                         category,
                         startTimeMinutes,
-                        xpReward
+                        xpReward,
+                        daysMask
                     )
                     onDismiss()
                 },

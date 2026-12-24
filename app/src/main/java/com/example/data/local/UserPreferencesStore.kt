@@ -8,85 +8,26 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.model.AlarmChallengeType
+import com.example.domain.model.AppThemeMode
+import com.example.domain.model.ChallengeDifficulty
+import com.example.domain.model.LifestyleType
+import com.example.domain.model.UserPreferences
+import com.example.domain.repository.UserPreferencesRepository
+import com.example.domain.scheduling.WeekdaySchedule
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.lifeDataStore: DataStore<Preferences> by preferencesDataStore(name = "life_user_prefs")
 
-data class UserPreferences(
-    val userName: String = "Alex",
-    val lifestyle: LifestyleType = LifestyleType.WORKING,
-    val hasCompletedOnboarding: Boolean = false,
-    val wakeTimeMinutes: Int = 390, // 6:30 AM
-    val bedtimeMinutes: Int = 1350, // 10:30 PM
-    val alarmChallengeType: AlarmChallengeType = AlarmChallengeType.MATH,
-    val challengeDifficulty: ChallengeDifficulty = ChallengeDifficulty.MEDIUM,
-    val alarmDismissedToday: Boolean = false,
-    val workplace: String = "Downtown Studio",
-    val jobTitle: String = "Product Coordinator",
-    val shiftStartMinutes: Int = 480, // 8:00 AM
-    val shiftEndMinutes: Int = 1020, // 5:00 PM
-    val commuteMinutes: Int = 20,
-    val schoolName: String = "State University",
-    val nextClassName: String = "Discrete Mathematics",
-    val nextClassLocation: String = "Building 2, Room 105",
-    val nextClassTimeMinutes: Int = 600, // 10:00 AM
-    val classCommuteMinutes: Int = 20,
-    val breakfastPlan: List<String> = DEFAULT_BREAKFAST_PLAN,
-    val outfitRules: List<String> = DEFAULT_OUTFIT_RULES,
-    val bringChecklist: List<String> = DEFAULT_BRING_ITEMS,
-    val checkedBringItems: Set<String> = emptySet(),
-    val restrictedApps: List<String> = DEFAULT_RESTRICTED_APPS,
-    val emergencyOverrideEnabled: Boolean = true,
-    val totalXp: Int = 340,
-    val dailyXp: Int = 65,
-    val dailyXpGoal: Int = 200,
-    val currentStreakDays: Int = 5,
-    val longestStreakDays: Int = 7,
-    val totalTasksCompleted: Int = 28,
-    val totalRoutinesCompleted: Int = 9,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val notificationsEnabled: Boolean = false
-) {
-    companion object {
-        val DEFAULT_BREAKFAST_PLAN = listOf(
-            "Eggs & sourdough toast",
-            "Greek yogurt, granola & berries",
-            "Protein berry smoothie",
-            "Avocado breakfast sandwich",
-            "Oatmeal with banana & walnuts",
-            "Warm pancakes & fruit",
-            "Veggie omelet & coffee"
-        )
-        val DEFAULT_OUTFIT_RULES = listOf(
-            "Business casual",
-            "Smart polished",
-            "Wear a bright accent",
-            "Relaxed layers",
-            "Casual Friday / team shirt",
-            "Weekend comfortable",
-            "Cozy reset day"
-        )
-        val DEFAULT_BRING_ITEMS = listOf(
-            "Keys",
-            "Wallet",
-            "Water bottle",
-            "Laptop & charger",
-            "Work / student badge",
-            "Lunch container"
-        )
-        val DEFAULT_RESTRICTED_APPS = listOf(
-            "TikTok",
-            "Instagram",
-            "YouTube",
-            "Mobile Games"
-        )
-    }
-}
+class UserPreferencesStore(
+    private val dataStore: DataStore<Preferences>
+) : UserPreferencesRepository {
 
-class UserPreferencesStore(private val context: Context) {
+    constructor(context: Context) : this(context.lifeDataStore)
 
     private object Keys {
+        // Existing keys (preserved verbatim for backward compatibility)
         val USER_NAME = stringPreferencesKey("user_name")
         val LIFESTYLE = stringPreferencesKey("lifestyle")
         val HAS_ONBOARDED = booleanPreferencesKey("has_onboarded")
@@ -120,13 +61,30 @@ class UserPreferencesStore(private val context: Context) {
         val ROUTINES_COMPLETED = intPreferencesKey("routines_completed")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+
+        // Additive personal-use keys
+        val SAMPLE_SEEDING_DISABLED = booleanPreferencesKey("sample_seeding_disabled")
+        val HAS_PERSONAL_PROGRESS = booleanPreferencesKey("has_personal_progress")
+        val DEMO_STATS_CLEARED = booleanPreferencesKey("demo_stats_cleared")
+        val WORK_DAYS_MASK = intPreferencesKey("work_days_mask")
+        val MEAL_PLANNING_ENABLED = booleanPreferencesKey("meal_planning_enabled")
+        val FAVORITE_BREAKFASTS = stringPreferencesKey("favorite_breakfasts_pipe")
+        val MEAL_PREFERENCES_NOTE = stringPreferencesKey("meal_preferences_note")
+        val MORNING_REMINDER_ENABLED = booleanPreferencesKey("morning_reminder_enabled")
+        val NIGHT_REMINDER_ENABLED = booleanPreferencesKey("night_reminder_enabled")
+        val WIND_DOWN_LEAD_MINUTES = intPreferencesKey("wind_down_lead_minutes")
+        val LEAVE_BY_REMINDER_ENABLED = booleanPreferencesKey("leave_by_reminder_enabled")
+        val TASK_WEEKDAYS_MAP = stringPreferencesKey("task_weekdays_map")
     }
 
-    val preferencesFlow: Flow<UserPreferences> = context.lifeDataStore.data.map { prefs ->
+    override val userPreferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
         UserPreferences(
             userName = prefs[Keys.USER_NAME] ?: "Alex",
             lifestyle = LifestyleType.fromName(prefs[Keys.LIFESTYLE] ?: LifestyleType.WORKING.name),
             hasCompletedOnboarding = prefs[Keys.HAS_ONBOARDED] ?: false,
+            sampleSeedingDisabled = prefs[Keys.SAMPLE_SEEDING_DISABLED] ?: false,
+            hasPersonalProgress = prefs[Keys.HAS_PERSONAL_PROGRESS] ?: false,
+            demoStatsCleared = prefs[Keys.DEMO_STATS_CLEARED] ?: false,
             wakeTimeMinutes = prefs[Keys.WAKE_TIME] ?: 390,
             bedtimeMinutes = prefs[Keys.BED_TIME] ?: 1350,
             alarmChallengeType = AlarmChallengeType.fromName(
@@ -141,15 +99,22 @@ class UserPreferencesStore(private val context: Context) {
             shiftStartMinutes = prefs[Keys.SHIFT_START] ?: 480,
             shiftEndMinutes = prefs[Keys.SHIFT_END] ?: 1020,
             commuteMinutes = prefs[Keys.COMMUTE_MINUTES] ?: 20,
+            workDaysMask = prefs[Keys.WORK_DAYS_MASK] ?: WeekdaySchedule.WEEKDAYS,
             schoolName = prefs[Keys.SCHOOL_NAME] ?: "State University",
             nextClassName = prefs[Keys.NEXT_CLASS_NAME] ?: "Discrete Mathematics",
             nextClassLocation = prefs[Keys.NEXT_CLASS_LOC] ?: "Building 2, Room 105",
             nextClassTimeMinutes = prefs[Keys.NEXT_CLASS_TIME] ?: 600,
             classCommuteMinutes = prefs[Keys.CLASS_COMMUTE] ?: 20,
+            mealPlanningEnabled = prefs[Keys.MEAL_PLANNING_ENABLED] ?: true,
             breakfastPlan = prefs[Keys.BREAKFAST_PLAN]
                 ?.split("|")
                 ?.takeIf { it.size == 7 }
                 ?: UserPreferences.DEFAULT_BREAKFAST_PLAN,
+            favoriteBreakfasts = prefs[Keys.FAVORITE_BREAKFASTS]
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: UserPreferences.DEFAULT_FAVORITE_BREAKFASTS,
+            mealPreferencesNote = prefs[Keys.MEAL_PREFERENCES_NOTE] ?: "",
             outfitRules = prefs[Keys.OUTFIT_RULES]
                 ?.split("|")
                 ?.takeIf { it.size == 7 }
@@ -176,12 +141,17 @@ class UserPreferencesStore(private val context: Context) {
             totalTasksCompleted = prefs[Keys.TASKS_COMPLETED] ?: 28,
             totalRoutinesCompleted = prefs[Keys.ROUTINES_COMPLETED] ?: 9,
             themeMode = AppThemeMode.fromName(prefs[Keys.THEME_MODE] ?: AppThemeMode.SYSTEM.name),
-            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: false
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: false,
+            morningReminderEnabled = prefs[Keys.MORNING_REMINDER_ENABLED] ?: true,
+            nightReminderEnabled = prefs[Keys.NIGHT_REMINDER_ENABLED] ?: true,
+            windDownLeadMinutes = prefs[Keys.WIND_DOWN_LEAD_MINUTES] ?: 45,
+            leaveByReminderEnabled = prefs[Keys.LEAVE_BY_REMINDER_ENABLED] ?: true,
+            taskWeekdays = WeekdaySchedule.decodeTaskDaysMap(prefs[Keys.TASK_WEEKDAYS_MAP])
         )
     }
 
-    suspend fun updateProfile(userName: String, lifestyle: LifestyleType, markOnboarded: Boolean = true) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateProfile(userName: String, lifestyle: LifestyleType, markOnboarded: Boolean) {
+        dataStore.edit { prefs ->
             prefs[Keys.USER_NAME] = userName.trim().ifBlank { "Friend" }
             prefs[Keys.LIFESTYLE] = lifestyle.name
             if (markOnboarded) {
@@ -190,56 +160,85 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun markOnboardingDismissed() {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun markOnboardingDismissed() {
+        dataStore.edit { prefs ->
             prefs[Keys.HAS_ONBOARDED] = true
         }
     }
 
-    suspend fun updateSleepSchedule(bedtimeMinutes: Int, wakeTimeMinutes: Int) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun setSampleSeedingDisabled(disabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SAMPLE_SEEDING_DISABLED] = disabled
+        }
+    }
+
+    override suspend fun resetDemoStatsIfNoPersonalProgress(): Boolean {
+        var didReset = false
+        dataStore.edit { prefs ->
+            val hasPersonal = prefs[Keys.HAS_PERSONAL_PROGRESS] ?: false
+            val alreadyCleared = prefs[Keys.DEMO_STATS_CLEARED] ?: false
+            if (!hasPersonal && !alreadyCleared) {
+                prefs[Keys.TOTAL_XP] = 0
+                prefs[Keys.DAILY_XP] = 0
+                prefs[Keys.STREAK_DAYS] = 0
+                prefs[Keys.LONGEST_STREAK] = 0
+                prefs[Keys.TASKS_COMPLETED] = 0
+                prefs[Keys.ROUTINES_COMPLETED] = 0
+                prefs[Keys.DEMO_STATS_CLEARED] = true
+                didReset = true
+            }
+        }
+        return didReset
+    }
+
+    override suspend fun updateSleepSchedule(bedtimeMinutes: Int, wakeTimeMinutes: Int) {
+        dataStore.edit { prefs ->
             prefs[Keys.BED_TIME] = bedtimeMinutes
             prefs[Keys.WAKE_TIME] = wakeTimeMinutes
         }
     }
 
-    suspend fun updateAlarmChallenge(type: AlarmChallengeType, difficulty: ChallengeDifficulty) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateAlarmChallenge(type: AlarmChallengeType, difficulty: ChallengeDifficulty) {
+        dataStore.edit { prefs ->
             prefs[Keys.ALARM_CHALLENGE] = type.name
             prefs[Keys.ALARM_DIFFICULTY] = difficulty.name
         }
     }
 
-    suspend fun setAlarmDismissedToday(dismissed: Boolean) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun setAlarmDismissedToday(dismissed: Boolean) {
+        dataStore.edit { prefs ->
             prefs[Keys.ALARM_DISMISSED] = dismissed
         }
     }
 
-    suspend fun updateWorkProfile(
+    override suspend fun updateWorkProfile(
         workplace: String,
         jobTitle: String,
         shiftStartMinutes: Int,
         shiftEndMinutes: Int,
-        commuteMinutes: Int
+        commuteMinutes: Int,
+        workDaysMask: Int?
     ) {
-        context.lifeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.WORKPLACE] = workplace.trim()
             prefs[Keys.JOB_TITLE] = jobTitle.trim()
             prefs[Keys.SHIFT_START] = shiftStartMinutes
             prefs[Keys.SHIFT_END] = shiftEndMinutes
             prefs[Keys.COMMUTE_MINUTES] = commuteMinutes.coerceIn(0, 240)
+            if (workDaysMask != null && workDaysMask > 0) {
+                prefs[Keys.WORK_DAYS_MASK] = workDaysMask and WeekdaySchedule.ALL_DAYS
+            }
         }
     }
 
-    suspend fun updateStudentProfile(
+    override suspend fun updateStudentProfile(
         schoolName: String,
         nextClassName: String,
         nextClassLocation: String,
         nextClassTimeMinutes: Int,
         classCommuteMinutes: Int
     ) {
-        context.lifeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.SCHOOL_NAME] = schoolName.trim()
             prefs[Keys.NEXT_CLASS_NAME] = nextClassName.trim()
             prefs[Keys.NEXT_CLASS_LOC] = nextClassLocation.trim()
@@ -248,34 +247,82 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun updateBreakfastForDay(dayIndex: Int, meal: String) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateBreakfastForDay(dayIndex: Int, meal: String) {
+        dataStore.edit { prefs ->
             val current = (prefs[Keys.BREAKFAST_PLAN]
                 ?.split("|")
                 ?.takeIf { it.size == 7 }
                 ?: UserPreferences.DEFAULT_BREAKFAST_PLAN).toMutableList()
             if (dayIndex in 0..6) {
-                current[dayIndex] = meal.trim().ifBlank { "Flexible breakfast" }
+                current[dayIndex] = meal.trim().replace("|", "").ifBlank { "Flexible breakfast" }
                 prefs[Keys.BREAKFAST_PLAN] = current.joinToString("|")
             }
         }
     }
 
-    suspend fun updateOutfitForDay(dayIndex: Int, rule: String) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateMealSettings(
+        enabled: Boolean,
+        favoriteBreakfasts: List<String>?,
+        mealPreferencesNote: String?
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MEAL_PLANNING_ENABLED] = enabled
+            if (favoriteBreakfasts != null) {
+                val cleaned = favoriteBreakfasts.map { it.trim().replace("|", "") }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                prefs[Keys.FAVORITE_BREAKFASTS] = cleaned.joinToString("|")
+                if (cleaned.isNotEmpty() && prefs[Keys.BREAKFAST_PLAN] == null) {
+                    val rotated = List(7) { idx -> cleaned[idx % cleaned.size] }
+                    prefs[Keys.BREAKFAST_PLAN] = rotated.joinToString("|")
+                }
+            }
+            if (mealPreferencesNote != null) {
+                prefs[Keys.MEAL_PREFERENCES_NOTE] = mealPreferencesNote.trim()
+            }
+        }
+    }
+
+    override suspend fun addFavoriteBreakfast(meal: String) {
+        val clean = meal.trim().replace("|", "")
+        if (clean.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = (prefs[Keys.FAVORITE_BREAKFASTS]
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: UserPreferences.DEFAULT_FAVORITE_BREAKFASTS).toMutableList()
+            if (current.none { it.equals(clean, ignoreCase = true) }) {
+                current.add(clean)
+                prefs[Keys.FAVORITE_BREAKFASTS] = current.joinToString("|")
+            }
+        }
+    }
+
+    override suspend fun removeFavoriteBreakfast(meal: String) {
+        dataStore.edit { prefs ->
+            val current = (prefs[Keys.FAVORITE_BREAKFASTS]
+                ?.split("|")
+                ?.filter { it.isNotBlank() }
+                ?: UserPreferences.DEFAULT_FAVORITE_BREAKFASTS).filterNot { it == meal }
+            prefs[Keys.FAVORITE_BREAKFASTS] = current.joinToString("|")
+        }
+    }
+
+    override suspend fun updateOutfitForDay(dayIndex: Int, rule: String) {
+        dataStore.edit { prefs ->
             val current = (prefs[Keys.OUTFIT_RULES]
                 ?.split("|")
                 ?.takeIf { it.size == 7 }
                 ?: UserPreferences.DEFAULT_OUTFIT_RULES).toMutableList()
             if (dayIndex in 0..6) {
-                current[dayIndex] = rule.trim().ifBlank { "Comfortable outfit" }
+                current[dayIndex] = rule.trim().replace("|", "").ifBlank { "Comfortable outfit" }
                 prefs[Keys.OUTFIT_RULES] = current.joinToString("|")
             }
         }
     }
 
-    suspend fun toggleBringItemChecked(item: String) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun toggleBringItemChecked(item: String) {
+        dataStore.edit { prefs ->
             val checked = (prefs[Keys.CHECKED_BRING]
                 ?.split("|")
                 ?.filter { it.isNotBlank() }
@@ -285,10 +332,10 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun addBringItem(item: String) {
+    override suspend fun addBringItem(item: String) {
         val clean = item.trim().replace("|", "")
         if (clean.isEmpty()) return
-        context.lifeDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val items = (prefs[Keys.BRING_ITEMS]
                 ?.split("|")
                 ?.filter { it.isNotBlank() }
@@ -300,8 +347,8 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun removeBringItem(item: String) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun removeBringItem(item: String) {
+        dataStore.edit { prefs ->
             val items = (prefs[Keys.BRING_ITEMS]
                 ?.split("|")
                 ?.filter { it.isNotBlank() }
@@ -310,8 +357,8 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun updateRestrictedApps(apps: List<String>, emergencyOverride: Boolean) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateRestrictedApps(apps: List<String>, emergencyOverride: Boolean) {
+        dataStore.edit { prefs ->
             prefs[Keys.RESTRICTED_APPS] = apps.map { it.trim().replace("|", "") }
                 .filter { it.isNotBlank() }
                 .distinct()
@@ -320,8 +367,8 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun recordXpDelta(xpDelta: Int, taskCompletedDelta: Int = 0, routineCompletedDelta: Int = 0) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun recordXpDelta(xpDelta: Int, taskCompletedDelta: Int, routineCompletedDelta: Int) {
+        dataStore.edit { prefs ->
             val currentTotal = prefs[Keys.TOTAL_XP] ?: 340
             val currentDaily = prefs[Keys.DAILY_XP] ?: 65
             val currentTasks = prefs[Keys.TASKS_COMPLETED] ?: 28
@@ -329,12 +376,17 @@ class UserPreferencesStore(private val context: Context) {
             val currentStreak = prefs[Keys.STREAK_DAYS] ?: 5
             val longestStreak = prefs[Keys.LONGEST_STREAK] ?: 7
 
+            if (xpDelta > 0 || taskCompletedDelta > 0 || routineCompletedDelta > 0) {
+                prefs[Keys.HAS_PERSONAL_PROGRESS] = true
+            }
+
             val newDaily = (currentDaily + xpDelta).coerceAtLeast(0)
+            val dailyGoal = prefs[Keys.DAILY_XP_GOAL] ?: 200
             prefs[Keys.TOTAL_XP] = (currentTotal + xpDelta).coerceAtLeast(0)
             prefs[Keys.DAILY_XP] = newDaily
             prefs[Keys.TASKS_COMPLETED] = (currentTasks + taskCompletedDelta).coerceAtLeast(0)
             prefs[Keys.ROUTINES_COMPLETED] = (currentRoutines + routineCompletedDelta).coerceAtLeast(0)
-            if (newDaily >= (prefs[Keys.DAILY_XP_GOAL] ?: 200) && currentStreak < 6) {
+            if (xpDelta > 0 && currentDaily < dailyGoal && newDaily >= dailyGoal) {
                 val updatedStreak = currentStreak + 1
                 prefs[Keys.STREAK_DAYS] = updatedStreak
                 prefs[Keys.LONGEST_STREAK] = maxOf(longestStreak, updatedStreak)
@@ -342,23 +394,61 @@ class UserPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun resetDailyXp() {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateDailyXpGoal(goal: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DAILY_XP_GOAL] = goal.coerceIn(50, 1000)
+        }
+    }
+
+    override suspend fun resetDailyXp() {
+        dataStore.edit { prefs ->
             prefs[Keys.DAILY_XP] = 0
             prefs[Keys.ALARM_DISMISSED] = false
             prefs[Keys.CHECKED_BRING] = ""
         }
     }
 
-    suspend fun updateThemeMode(mode: AppThemeMode) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateThemeMode(mode: AppThemeMode) {
+        dataStore.edit { prefs ->
             prefs[Keys.THEME_MODE] = mode.name
         }
     }
 
-    suspend fun updateNotificationsEnabled(enabled: Boolean) {
-        context.lifeDataStore.edit { prefs ->
+    override suspend fun updateNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
             prefs[Keys.NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    override suspend fun updateReminderSettings(
+        morningReminderEnabled: Boolean,
+        nightReminderEnabled: Boolean,
+        windDownLeadMinutes: Int,
+        leaveByReminderEnabled: Boolean
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MORNING_REMINDER_ENABLED] = morningReminderEnabled
+            prefs[Keys.NIGHT_REMINDER_ENABLED] = nightReminderEnabled
+            prefs[Keys.WIND_DOWN_LEAD_MINUTES] = windDownLeadMinutes.coerceIn(15, 120)
+            prefs[Keys.LEAVE_BY_REMINDER_ENABLED] = leaveByReminderEnabled
+        }
+    }
+
+    override suspend fun setTaskWeekdays(taskId: Long, daysMask: Int) {
+        if (taskId <= 0L) return
+        dataStore.edit { prefs ->
+            val current = WeekdaySchedule.decodeTaskDaysMap(prefs[Keys.TASK_WEEKDAYS_MAP]).toMutableMap()
+            current[taskId] = (if (daysMask <= 0) WeekdaySchedule.ALL_DAYS else daysMask) and WeekdaySchedule.ALL_DAYS
+            prefs[Keys.TASK_WEEKDAYS_MAP] = WeekdaySchedule.encodeTaskDaysMap(current)
+        }
+    }
+
+    override suspend fun removeTaskWeekdays(taskId: Long) {
+        dataStore.edit { prefs ->
+            val current = WeekdaySchedule.decodeTaskDaysMap(prefs[Keys.TASK_WEEKDAYS_MAP]).toMutableMap()
+            if (current.remove(taskId) != null) {
+                prefs[Keys.TASK_WEEKDAYS_MAP] = WeekdaySchedule.encodeTaskDaysMap(current)
+            }
         }
     }
 }

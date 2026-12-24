@@ -69,9 +69,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.domain.PlanTimelineItem
-import com.example.domain.ScheduleEngine
+import com.example.domain.scheduling.PlanTimelineItem
+import com.example.domain.scheduling.TimeFormatting
 import com.example.ui.LifeUiState
+import com.example.ui.components.SampleBadge
 import com.example.ui.components.taskCategoryColor
 import com.example.ui.components.taskCategoryIcon
 import com.example.ui.theme.XpAmber
@@ -86,6 +87,7 @@ fun HomeScreen(
     onOpenRoutines: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenOnboarding: () -> Unit,
+    onClearSampleDataClick: () -> Unit,
     onDismissOnboardingBanner: () -> Unit,
     onLaunchAlarmChallenge: () -> Unit,
     onAddTaskClick: () -> Unit,
@@ -118,9 +120,10 @@ fun HomeScreen(
                 )
             }
 
-            // 2. Optional Skippable Onboarding Nudge
+            // 2. Personal Setup / Sample Mode Action Banner
             item {
-                AnimatedVisibility(visible = !prefs.hasCompletedOnboarding) {
+                val showBanner = !prefs.hasCompletedOnboarding || uiState.hasSampleData
+                AnimatedVisibility(visible = showBanner) {
                     Card(
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -138,13 +141,18 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Personalize Life to your rhythm",
+                                    text = if (uiState.hasSampleData) "Replace sample items with your schedule"
+                                    else "Personalize Life to your rhythm",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Set your lifestyle, sleep hours, and wake-up challenge in 3 quick steps.",
+                                    text = if (uiState.hasSampleData) {
+                                        "${uiState.sampleItemCount} sample item(s) active • ${uiState.personalItemCount} personal item(s) saved."
+                                    } else {
+                                        "Set your sleep hours, routines, work or college classes, meals, and reminders."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                                 )
@@ -152,24 +160,35 @@ fun HomeScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = onOpenOnboarding,
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                         modifier = Modifier.testTag("start_onboarding_button")
                                     ) {
-                                        Text("Customize Setup")
+                                        Text("Personal Setup")
+                                    }
+                                    if (uiState.hasSampleData) {
+                                        OutlinedButton(
+                                            onClick = onClearSampleDataClick,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("home_clear_sample_button")
+                                        ) {
+                                            Text("Clear Sample")
+                                        }
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = onDismissOnboardingBanner,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .align(Alignment.Top)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Dismiss setup card",
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
+                            if (!uiState.hasSampleData) {
+                                IconButton(
+                                    onClick = onDismissOnboardingBanner,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .align(Alignment.Top)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss setup card",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
                             }
                         }
                     }
@@ -243,7 +262,7 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "${ScheduleEngine.formatMinutesOfDay(prefs.wakeTimeMinutes)} • ${prefs.alarmChallengeType.label}",
+                                text = "${TimeFormatting.formatMinutesOfDay(prefs.wakeTimeMinutes)} • ${prefs.alarmChallengeType.label}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -367,10 +386,23 @@ private fun HomeHeroHeader(
                             shape = RoundedCornerShape(50)
                         ) {
                             Text(
-                                text = "Sample Day",
+                                text = "Sample Mode",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF2B1B05),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.24f),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = "Personal",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
@@ -628,7 +660,9 @@ private fun CurrentTaskCard(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
-                        if (currentItem.routineName != null) {
+                        if (currentItem.isSampleData) {
+                            SampleBadge()
+                        } else if (currentItem.routineName != null) {
                             Text(
                                 text = currentItem.routineName,
                                 style = MaterialTheme.typography.labelMedium,
@@ -704,7 +738,7 @@ private fun CurrentTaskCard(
                             tint = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "${ScheduleEngine.formatMinutesOfDay(currentItem.startTimeMinutes)} • ${ScheduleEngine.formatDurationShort(currentItem.estimatedMinutes)}",
+                            text = "${TimeFormatting.formatMinutesOfDay(currentItem.startTimeMinutes)} • ${TimeFormatting.formatDurationShort(currentItem.estimatedMinutes)}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -801,12 +835,20 @@ private fun UpNextCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "UP NEXT",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.secondary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "UP NEXT",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    if (upNextItem?.isSampleData == true) {
+                        SampleBadge()
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Full timeline",
@@ -857,11 +899,11 @@ private fun UpNextCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         val timeText = buildString {
-                            append(ScheduleEngine.formatMinutesOfDay(upNextItem.startTimeMinutes))
+                            append(TimeFormatting.formatMinutesOfDay(upNextItem.startTimeMinutes))
                             append(" • ")
-                            append(ScheduleEngine.formatDurationShort(upNextItem.estimatedMinutes))
+                            append(TimeFormatting.formatDurationShort(upNextItem.estimatedMinutes))
                             if (gapMinutes != null && gapMinutes > 0) {
-                                append(" • in ${ScheduleEngine.formatDurationShort(gapMinutes)}")
+                                append(" • in ${TimeFormatting.formatDurationShort(gapMinutes)}")
                             }
                         }
                         Text(
@@ -889,7 +931,7 @@ private fun UpNextCard(
 
 @Composable
 private fun DailyBriefingCard(
-    breakfast: String,
+    breakfast: String?,
     outfit: String,
     commitment: String,
     leaveBy: String?,
@@ -942,11 +984,13 @@ private fun DailyBriefingCard(
                 )
             }
 
-            BriefingLine(
-                icon = Icons.Filled.Restaurant,
-                label = "Breakfast plan",
-                value = breakfast
-            )
+            if (breakfast != null) {
+                BriefingLine(
+                    icon = Icons.Filled.Restaurant,
+                    label = "Breakfast plan",
+                    value = breakfast
+                )
+            }
             BriefingLine(
                 icon = Icons.Filled.Checkroom,
                 label = "Outfit reminder",

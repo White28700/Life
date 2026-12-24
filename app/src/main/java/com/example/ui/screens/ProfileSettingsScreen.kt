@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,13 +8,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +22,7 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DoNotDisturbOn
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
@@ -56,17 +51,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.AlarmChallengeType
-import com.example.data.local.AppThemeMode
-import com.example.data.local.ChallengeDifficulty
-import com.example.data.local.LifestyleType
-import com.example.domain.ScheduleEngine
+import com.example.domain.model.AlarmChallengeType
+import com.example.domain.model.AppThemeMode
+import com.example.domain.model.ChallengeDifficulty
+import com.example.domain.model.LifestyleType
+import com.example.domain.scheduling.SleepSchedulePolicy
 import com.example.ui.LifeUiState
 import com.example.ui.components.TimeAdjusterRow
 
@@ -80,16 +74,23 @@ fun ProfileSettingsScreen(
     onUpdateTheme: (AppThemeMode) -> Unit,
     onSaveSleepSchedule: (bedtime: Int, wakeTime: Int) -> Boolean,
     onUpdateRestrictedApps: (List<String>, Boolean) -> Unit,
+    onOpenSleepFocusSettings: () -> Unit,
     onUpdateAlarmChallenge: (AlarmChallengeType, ChallengeDifficulty) -> Unit,
     onLaunchAlarmChallenge: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
+    onUpdateReminderSettings: (
+        morningReminderEnabled: Boolean,
+        nightReminderEnabled: Boolean,
+        windDownLeadMinutes: Int,
+        leaveByReminderEnabled: Boolean
+    ) -> Unit,
+    onUpdateDailyXpGoal: (Int) -> Unit,
     onSendCheckInNotification: () -> Unit,
     onResetToday: () -> Unit,
     onClearSampleData: () -> Unit,
     onReloadSampleData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val prefs = uiState.preferences
 
     var nameInput by remember(prefs.userName) { mutableStateOf(prefs.userName) }
@@ -97,7 +98,7 @@ fun ProfileSettingsScreen(
 
     var bedtimeDraft by remember(prefs.bedtimeMinutes) { mutableIntStateOf(prefs.bedtimeMinutes) }
     var wakeTimeDraft by remember(prefs.wakeTimeMinutes) { mutableIntStateOf(prefs.wakeTimeMinutes) }
-    val sleepDraftAssessment = ScheduleEngine.evaluateSleepSchedule(bedtimeDraft, wakeTimeDraft)
+    val sleepDraftAssessment = SleepSchedulePolicy.evaluate(bedtimeDraft, wakeTimeDraft)
 
     var newRestrictedApp by remember { mutableStateOf("") }
 
@@ -127,7 +128,7 @@ fun ProfileSettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = "Profile & Settings", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            text = "Customize Life, sleep health, and integrations",
+                            text = "Personalize Life, sleep health, reminders, and local data",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -172,9 +173,11 @@ fun ProfileSettingsScreen(
                         }
                         OutlinedButton(
                             onClick = onOpenOnboarding,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_setup_wizard_button")
                         ) {
-                            Text("Setup Wizard")
+                            Text("Personal Setup")
                         }
                     }
                 }
@@ -355,17 +358,7 @@ fun ProfileSettingsScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = {
-                            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
-                            } else {
-                                Intent(Settings.ACTION_SETTINGS)
-                            }
-                            runCatching { context.startActivity(intent) }
-                                .onFailure {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                                }
-                        },
+                        onClick = onOpenSleepFocusSettings,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Open Android Do Not Disturb Settings")
@@ -409,10 +402,10 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // 6. Notifications
+            // 6. Reminders & Notifications
             item {
                 SettingsSectionCard(
-                    title = "Routine Check-In Notifications",
+                    title = "Reminders & Notifications",
                     icon = Icons.Filled.NotificationsActive
                 ) {
                     Row(
@@ -433,16 +426,159 @@ fun ProfileSettingsScreen(
                             onCheckedChange = onToggleNotifications
                         )
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Morning routine check-in", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Cue to begin your morning steps after wake-up",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.morningReminderEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateReminderSettings(
+                                    enabled,
+                                    prefs.nightReminderEnabled,
+                                    prefs.windDownLeadMinutes,
+                                    prefs.leaveByReminderEnabled
+                                )
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Nighttime wind-down cue", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Remind me ${prefs.windDownLeadMinutes} min before bedtime",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.nightReminderEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateReminderSettings(
+                                    prefs.morningReminderEnabled,
+                                    enabled,
+                                    prefs.windDownLeadMinutes,
+                                    prefs.leaveByReminderEnabled
+                                )
+                            }
+                        )
+                    }
+
+                    if (prefs.nightReminderEnabled) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Lead time:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            listOf(30, 45, 60).forEach { mins ->
+                                FilterChip(
+                                    selected = prefs.windDownLeadMinutes == mins,
+                                    onClick = {
+                                        onUpdateReminderSettings(
+                                            prefs.morningReminderEnabled,
+                                            prefs.nightReminderEnabled,
+                                            mins,
+                                            prefs.leaveByReminderEnabled
+                                        )
+                                    },
+                                    label = { Text("${mins}m") }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Leave-by work & class alerts", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Include commute countdowns in check-ins & Home briefing",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.leaveByReminderEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateReminderSettings(
+                                    prefs.morningReminderEnabled,
+                                    prefs.nightReminderEnabled,
+                                    prefs.windDownLeadMinutes,
+                                    enabled
+                                )
+                            }
+                        )
+                    }
+
                     OutlinedButton(
                         onClick = onSendCheckInNotification,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Send Sample Routine Check-In")
+                        Text("Send Routine Check-In Now")
                     }
                 }
             }
 
-            // 7. Honest Integration Architecture Status
+            // 7. Daily Progress Goal
+            item {
+                SettingsSectionCard(
+                    title = "Daily XP Goal",
+                    icon = Icons.Filled.EmojiEvents
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${prefs.dailyXpGoal} XP / day",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Personalize your daily momentum bar target",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { onUpdateDailyXpGoal((prefs.dailyXpGoal - 25).coerceAtLeast(50)) }
+                            ) { Text("-25") }
+                            FilledTonalButton(
+                                onClick = { onUpdateDailyXpGoal((prefs.dailyXpGoal + 25).coerceAtMost(1000)) }
+                            ) { Text("+25") }
+                        }
+                    }
+                }
+            }
+
+            // 8. Honest Integration Architecture Status
             item {
                 SettingsSectionCard(
                     title = "External Integrations",
@@ -468,17 +604,37 @@ fun ProfileSettingsScreen(
                 }
             }
 
-            // 8. Local Data Management
+            // 9. Local Data Management
             item {
                 SettingsSectionCard(
                     title = "Local Room Data & Sample Schedule",
                     icon = Icons.Filled.Refresh
                 ) {
-                    Text(
-                        text = "All routines and tasks are stored locally in your device's Room SQLite database and persist across app restarts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${uiState.personalItemCount} personal item(s) • ${uiState.sampleItemCount} sample item(s)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (!uiState.canResetDemoStats) {
+                                    "Your personal XP and streaks are active and protected from demo resets."
+                                } else {
+                                    "All personal routines, tasks, and preferences persist locally across restarts."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -491,9 +647,11 @@ fun ProfileSettingsScreen(
                         }
                         OutlinedButton(
                             onClick = if (uiState.hasSampleData) onClearSampleData else onReloadSampleData,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_sample_data_button")
                         ) {
-                            Text(if (uiState.hasSampleData) "Clear Sample" else "Load Sample")
+                            Text(if (uiState.hasSampleData) "Remove Sample" else "Load Sample")
                         }
                     }
                 }

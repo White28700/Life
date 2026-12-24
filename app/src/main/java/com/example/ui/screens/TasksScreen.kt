@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +19,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
@@ -28,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Work
@@ -40,10 +45,13 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,30 +69,53 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.TaskCategory
-import com.example.data.local.TaskEntity
-import com.example.data.local.TaskPriority
-import com.example.data.local.TaskRecurrence
-import com.example.domain.ScheduleEngine
+import com.example.domain.model.LifeTask
+import com.example.domain.model.TaskCategory
+import com.example.domain.model.TaskRecurrence
+import com.example.domain.scheduling.DailyPlanScheduler
+import com.example.domain.scheduling.TimeFormatting
+import com.example.domain.scheduling.WeekdaySchedule
 import com.example.ui.LifeUiState
+import com.example.ui.components.SampleBadge
 import com.example.ui.components.TimeAdjusterRow
+import com.example.ui.components.WeekdaySelectorRow
 import com.example.ui.components.taskCategoryColor
-import com.example.ui.components.taskCategoryIcon
 
 @Composable
 fun TasksScreen(
     uiState: LifeUiState,
     onAddTask: () -> Unit,
-    onEditTask: (TaskEntity) -> Unit,
+    onEditTask: (LifeTask) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onToggleTask: (Long) -> Unit,
     onUpdateBreakfast: (dayIndex: Int, meal: String) -> Unit,
+    onUpdateMealSettings: (enabled: Boolean, favoriteBreakfasts: List<String>?, mealPreferencesNote: String?) -> Unit,
+    onAddFavoriteBreakfast: (String) -> Unit,
+    onRemoveFavoriteBreakfast: (String) -> Unit,
     onUpdateOutfit: (dayIndex: Int, rule: String) -> Unit,
     onToggleBringItem: (String) -> Unit,
     onAddBringItem: (String) -> Unit,
     onRemoveBringItem: (String) -> Unit,
-    onUpdateWorkProfile: (String, String, Int, Int, Int) -> Unit,
+    onUpdateWorkProfile: (
+        workplace: String,
+        jobTitle: String,
+        shiftStart: Int,
+        shiftEnd: Int,
+        commute: Int,
+        workDaysMask: Int,
+        syncToSchedule: Boolean
+    ) -> Unit,
     onUpdateStudentProfile: (String, String, String, Int, Int) -> Unit,
+    onSaveCollegeClass: (
+        existingTaskId: Long,
+        className: String,
+        location: String,
+        startTimeMinutes: Int,
+        durationMinutes: Int,
+        daysMask: Int,
+        reminderEnabled: Boolean
+    ) -> Unit,
+    onDeleteCollegeClass: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedSection by remember { mutableIntStateOf(0) }
@@ -112,7 +143,7 @@ fun TasksScreen(
                         style = MaterialTheme.typography.headlineLarge
                     )
                     Text(
-                        text = "Household, meals, work prep, and classes",
+                        text = "Household, meals, work shifts, and recurring classes",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -146,14 +177,18 @@ fun TasksScreen(
             when (selectedSection) {
                 0 -> TasksListSection(
                     tasks = uiState.standaloneTasks,
+                    taskWeekdays = uiState.preferences.taskWeekdays,
                     onToggleTask = onToggleTask,
                     onEditTask = onEditTask,
                     onDeleteTask = onDeleteTask,
                     onAddTask = onAddTask
                 )
                 1 -> MealPlannerSection(
-                    breakfastPlan = uiState.preferences.breakfastPlan,
-                    onUpdateBreakfast = onUpdateBreakfast
+                    uiState = uiState,
+                    onUpdateBreakfast = onUpdateBreakfast,
+                    onUpdateMealSettings = onUpdateMealSettings,
+                    onAddFavoriteBreakfast = onAddFavoriteBreakfast,
+                    onRemoveFavoriteBreakfast = onRemoveFavoriteBreakfast
                 )
                 2 -> WorkAndOutfitSection(
                     uiState = uiState,
@@ -165,7 +200,9 @@ fun TasksScreen(
                 )
                 else -> StudentModeSection(
                     uiState = uiState,
-                    onUpdateStudentProfile = onUpdateStudentProfile
+                    onUpdateStudentProfile = onUpdateStudentProfile,
+                    onSaveCollegeClass = onSaveCollegeClass,
+                    onDeleteCollegeClass = onDeleteCollegeClass
                 )
             }
         }
@@ -174,9 +211,10 @@ fun TasksScreen(
 
 @Composable
 private fun TasksListSection(
-    tasks: List<TaskEntity>,
+    tasks: List<LifeTask>,
+    taskWeekdays: Map<Long, Int>,
     onToggleTask: (Long) -> Unit,
-    onEditTask: (TaskEntity) -> Unit,
+    onEditTask: (LifeTask) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onAddTask: () -> Unit
 ) {
@@ -184,7 +222,7 @@ private fun TasksListSection(
 
     val filtered = remember(tasks, selectedCategory) {
         if (selectedCategory == null) tasks
-        else tasks.filter { TaskCategory.fromName(it.category) == selectedCategory }
+        else tasks.filter { it.category == selectedCategory }
     }
 
     LazyColumn(
@@ -227,7 +265,7 @@ private fun TasksListSection(
                     ) {
                         Text("No tasks here yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Add household chores, personal goals, errands, or work deliverables.",
+                            "Add household chores, personal goals, errands, recurring shifts, or classes.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -239,10 +277,15 @@ private fun TasksListSection(
             }
         } else {
             items(filtered, key = { it.id }) { task ->
-                val cat = TaskCategory.fromName(task.category)
+                val cat = task.category
                 val accent = taskCategoryColor(cat)
-                val prio = TaskPriority.fromName(task.priority)
-                val rec = TaskRecurrence.fromName(task.recurrence)
+                val prio = task.priority
+                val rec = task.recurrence
+                val recurringDaysLabel = if (rec == TaskRecurrence.WEEKLY) {
+                    WeekdaySchedule.formatDaysShort(taskWeekdays[task.id] ?: WeekdaySchedule.ALL_DAYS)
+                } else {
+                    null
+                }
 
                 Card(
                     shape = MaterialTheme.shapes.medium,
@@ -276,11 +319,20 @@ private fun TasksListSection(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = task.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                textDecoration = if (task.isCompletedToday) TextDecoration.LineThrough else TextDecoration.None
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = task.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    textDecoration = if (task.isCompletedToday) TextDecoration.LineThrough else TextDecoration.None,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (task.isSampleData) {
+                                    SampleBadge()
+                                }
+                            }
                             if (task.description.isNotBlank()) {
                                 Text(
                                     text = task.description,
@@ -305,11 +357,15 @@ private fun TasksListSection(
                                 }
                                 Text(
                                     text = buildString {
-                                        append(rec.label)
+                                        if (recurringDaysLabel != null) {
+                                            append(recurringDaysLabel)
+                                        } else {
+                                            append(rec.label)
+                                        }
                                         append(" • ")
                                         append(prio.label)
                                         task.scheduledTimeMinutes?.let {
-                                            append(" • ${ScheduleEngine.formatMinutesOfDay(it)}")
+                                            append(" • ${TimeFormatting.formatMinutesOfDay(it)}")
                                         }
                                         append(" • +${task.xpReward} XP")
                                     },
@@ -318,14 +374,14 @@ private fun TasksListSection(
                                 )
                             }
                         }
-                        IconButton(onClick = { onEditTask(task) }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { onEditTask(task) }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 Icons.Filled.Edit,
                                 contentDescription = stringResource(R.string.cd_edit_item),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
-                        IconButton(onClick = { onDeleteTask(task.id) }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { onDeleteTask(task.id) }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 Icons.Filled.Delete,
                                 contentDescription = stringResource(R.string.cd_delete_item),
@@ -340,19 +396,27 @@ private fun TasksListSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MealPlannerSection(
-    breakfastPlan: List<String>,
-    onUpdateBreakfast: (dayIndex: Int, meal: String) -> Unit
+    uiState: LifeUiState,
+    onUpdateBreakfast: (dayIndex: Int, meal: String) -> Unit,
+    onUpdateMealSettings: (enabled: Boolean, favoriteBreakfasts: List<String>?, mealPreferencesNote: String?) -> Unit,
+    onAddFavoriteBreakfast: (String) -> Unit,
+    onRemoveFavoriteBreakfast: (String) -> Unit
 ) {
+    val prefs = uiState.preferences
     var editingDay by remember { mutableStateOf<Int?>(null) }
     var draftMeal by remember { mutableStateOf("") }
+    var newFavorite by remember { mutableStateOf("") }
+    var mealNoteDraft by remember(prefs.mealPreferencesNote) { mutableStateOf(prefs.mealPreferencesNote) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Master Meal Planning Toggle
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -360,7 +424,9 @@ private fun MealPlannerSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -369,24 +435,126 @@ private fun MealPlannerSection(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSecondaryContainer
                     )
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Rotating Breakfast Schedule",
+                            text = "Daily Meal & Breakfast Suggestions",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = "Optional & completely customizable — tap any weekday to set your favorite meal.",
+                            text = if (prefs.mealPlanningEnabled) {
+                                "Shown on Home and Schedule. Customize favorites and daily meals below."
+                            } else {
+                                "Paused — hidden from Home and Schedule until you turn it back on."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                         )
+                    }
+                    Switch(
+                        checked = prefs.mealPlanningEnabled,
+                        onCheckedChange = { enabled -> onUpdateMealSettings(enabled, null, null) },
+                        modifier = Modifier.testTag("meal_planning_toggle")
+                    )
+                }
+            }
+        }
+
+        // Favorite Breakfast Options & Dietary Note
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Favorite Breakfast Options", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Save your go-to breakfasts for one-tap picking when planning your week.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (prefs.favoriteBreakfasts.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            prefs.favoriteBreakfasts.forEach { fav ->
+                                InputChip(
+                                    selected = true,
+                                    onClick = { onRemoveFavoriteBreakfast(fav) },
+                                    label = { Text(fav) },
+                                    trailingIcon = {
+                                        Icon(
+                                            Icons.Filled.Close,
+                                            contentDescription = "Remove $fav",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newFavorite,
+                            onValueChange = { newFavorite = it },
+                            placeholder = { Text("Add favorite (e.g., Overnight oats)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                onAddFavoriteBreakfast(newFavorite)
+                                newFavorite = ""
+                            },
+                            enabled = newFavorite.isNotBlank()
+                        ) {
+                            Text("Add")
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    OutlinedTextField(
+                        value = mealNoteDraft,
+                        onValueChange = { mealNoteDraft = it },
+                        label = { Text("Dietary or meal preference note") },
+                        placeholder = { Text("e.g., High protein, dairy-free, quick 10-min prep") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onUpdateMealSettings(prefs.mealPlanningEnabled, null, mealNoteDraft)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Save Meal Preferences")
                     }
                 }
             }
         }
 
+        // Weekly Mon-Sun Breakfast Rotation
+        item {
+            Text(
+                text = "Weekly Breakfast Schedule",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+
         items(7) { dayIdx ->
-            val meal = breakfastPlan.getOrElse(dayIdx) { "Flexible breakfast" }
+            val meal = prefs.breakfastPlan.getOrElse(dayIdx) { "Flexible breakfast" }
             Card(
                 onClick = {
                     editingDay = dayIdx
@@ -406,7 +574,7 @@ private fun MealPlannerSection(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = ScheduleEngine.WEEKDAY_FULL[dayIdx],
+                            text = TimeFormatting.WEEKDAY_FULL[dayIdx],
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -417,7 +585,7 @@ private fun MealPlannerSection(
                     }
                     Icon(
                         Icons.Filled.Edit,
-                        contentDescription = "Edit ${ScheduleEngine.WEEKDAY_FULL[dayIdx]} meal",
+                        contentDescription = "Edit ${TimeFormatting.WEEKDAY_FULL[dayIdx]} meal",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
@@ -430,15 +598,36 @@ private fun MealPlannerSection(
     if (activeDay != null) {
         AlertDialog(
             onDismissRequest = { editingDay = null },
-            title = { Text("${ScheduleEngine.WEEKDAY_FULL[activeDay]} Breakfast") },
+            title = { Text("${TimeFormatting.WEEKDAY_FULL[activeDay]} Breakfast") },
             text = {
-                OutlinedTextField(
-                    value = draftMeal,
-                    onValueChange = { draftMeal = it },
-                    label = { Text("Meal idea") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = draftMeal,
+                        onValueChange = { draftMeal = it },
+                        label = { Text("Meal idea") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (prefs.favoriteBreakfasts.isNotEmpty()) {
+                        Text(
+                            text = "Quick pick from favorites",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            prefs.favoriteBreakfasts.forEach { fav ->
+                                FilterChip(
+                                    selected = draftMeal.equals(fav, ignoreCase = true),
+                                    onClick = { draftMeal = fav },
+                                    label = { Text(fav) }
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(onClick = {
@@ -464,7 +653,7 @@ private fun WorkAndOutfitSection(
     onToggleBringItem: (String) -> Unit,
     onAddBringItem: (String) -> Unit,
     onRemoveBringItem: (String) -> Unit,
-    onUpdateWorkProfile: (String, String, Int, Int, Int) -> Unit
+    onUpdateWorkProfile: (String, String, Int, Int, Int, Int, Boolean) -> Unit
 ) {
     val prefs = uiState.preferences
     var workplace by remember(prefs.workplace) { mutableStateOf(prefs.workplace) }
@@ -472,11 +661,14 @@ private fun WorkAndOutfitSection(
     var shiftStart by remember(prefs.shiftStartMinutes) { mutableIntStateOf(prefs.shiftStartMinutes) }
     var shiftEnd by remember(prefs.shiftEndMinutes) { mutableIntStateOf(prefs.shiftEndMinutes) }
     var commute by remember(prefs.commuteMinutes) { mutableIntStateOf(prefs.commuteMinutes) }
+    var workDaysMask by remember(prefs.workDaysMask) { mutableIntStateOf(prefs.workDaysMask) }
+    var syncToSchedule by remember { mutableStateOf(true) }
+
     var newBringItem by remember { mutableStateOf("") }
     var editingOutfitDay by remember { mutableStateOf<Int?>(null) }
     var draftOutfit by remember { mutableStateOf("") }
 
-    val leaveBy = ScheduleEngine.calculateLeaveByMinutes(shiftStart, commute)
+    val leaveBy = TimeFormatting.calculateLeaveByMinutes(shiftStart, commute)
     val shiftLength = ((shiftEnd - shiftStart) + 1440) % 1440
 
     LazyColumn(
@@ -484,7 +676,7 @@ private fun WorkAndOutfitSection(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Work Shift & Commute Calculator
+        // Work Shift & Recurring Weekly Schedule
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -498,19 +690,25 @@ private fun WorkAndOutfitSection(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Work, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Work Shift & Commute", style = MaterialTheme.typography.titleMedium)
+                        Text("Recurring Work Schedule & Commute", style = MaterialTheme.typography.titleMedium)
                     }
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Leave by ${ScheduleEngine.formatMinutesOfDay(leaveBy)} • Shift duration: ${ScheduleEngine.formatDurationShort(shiftLength)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Leave by ${TimeFormatting.formatMinutesOfDay(leaveBy)} • Shift: ${TimeFormatting.formatDurationShort(shiftLength)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Repeats every week on ${WeekdaySchedule.formatDaysShort(workDaysMask)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
                     }
                     OutlinedTextField(
                         value = workplace,
@@ -528,6 +726,12 @@ private fun WorkAndOutfitSection(
                     )
                     TimeAdjusterRow(label = "Shift start", minutesOfDay = shiftStart, onMinutesChange = { shiftStart = it })
                     TimeAdjusterRow(label = "Shift end", minutesOfDay = shiftEnd, onMinutesChange = { shiftEnd = it })
+                    WeekdaySelectorRow(
+                        daysMask = workDaysMask,
+                        onDaysMaskChange = { workDaysMask = it },
+                        label = "Workdays (repeats weekly)",
+                        showPresets = true
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -539,11 +743,41 @@ private fun WorkAndOutfitSection(
                             FilledTonalButton(onClick = { commute = (commute + 5).coerceAtMost(180) }) { Text("+5m") }
                         }
                     }
-                    Button(
-                        onClick = { onUpdateWorkProfile(workplace, jobTitle, shiftStart, shiftEnd, commute) },
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Save Work Schedule")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Sync recurring shift to Schedule", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "Automatically shows on your selected weekdays every week",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = syncToSchedule,
+                            onCheckedChange = { syncToSchedule = it }
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            onUpdateWorkProfile(
+                                workplace,
+                                jobTitle,
+                                shiftStart,
+                                shiftEnd,
+                                commute,
+                                workDaysMask,
+                                syncToSchedule
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_work_schedule_button")
+                    ) {
+                        Text("Save Recurring Work Schedule")
                     }
                 }
             }
@@ -639,7 +873,7 @@ private fun WorkAndOutfitSection(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = ScheduleEngine.WEEKDAY_FULL[idx],
+                                    text = TimeFormatting.WEEKDAY_FULL[idx],
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -650,7 +884,7 @@ private fun WorkAndOutfitSection(
                                     editingOutfitDay = idx
                                     draftOutfit = rule
                                 },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(Icons.Filled.Edit, contentDescription = "Edit outfit", modifier = Modifier.size(18.dp))
                             }
@@ -665,7 +899,7 @@ private fun WorkAndOutfitSection(
     if (activeDay != null) {
         AlertDialog(
             onDismissRequest = { editingOutfitDay = null },
-            title = { Text("${ScheduleEngine.WEEKDAY_FULL[activeDay]} Outfit Rule") },
+            title = { Text("${TimeFormatting.WEEKDAY_FULL[activeDay]} Outfit Rule") },
             text = {
                 OutlinedTextField(
                     value = draftOutfit,
@@ -695,22 +929,46 @@ private fun WorkAndOutfitSection(
 @Composable
 private fun StudentModeSection(
     uiState: LifeUiState,
-    onUpdateStudentProfile: (String, String, String, Int, Int) -> Unit
+    onUpdateStudentProfile: (String, String, String, Int, Int) -> Unit,
+    onSaveCollegeClass: (
+        existingTaskId: Long,
+        className: String,
+        location: String,
+        startTimeMinutes: Int,
+        durationMinutes: Int,
+        daysMask: Int,
+        reminderEnabled: Boolean
+    ) -> Unit,
+    onDeleteCollegeClass: (Long) -> Unit
 ) {
     val prefs = uiState.preferences
     var schoolName by remember(prefs.schoolName) { mutableStateOf(prefs.schoolName) }
-    var className by remember(prefs.nextClassName) { mutableStateOf(prefs.nextClassName) }
-    var classLoc by remember(prefs.nextClassLocation) { mutableStateOf(prefs.nextClassLocation) }
-    var classTime by remember(prefs.nextClassTimeMinutes) { mutableIntStateOf(prefs.nextClassTimeMinutes) }
     var commute by remember(prefs.classCommuteMinutes) { mutableIntStateOf(prefs.classCommuteMinutes) }
 
-    val leaveBy = ScheduleEngine.calculateLeaveByMinutes(classTime, commute)
+    var showClassDialog by remember { mutableStateOf(false) }
+    var editingClass by remember { mutableStateOf<LifeTask?>(null) }
+
+    val nextClass = remember(uiState.standaloneTasks, prefs.taskWeekdays, uiState.todayWeekdayIndex) {
+        DailyPlanScheduler.findNextClassCommitment(
+            standaloneTasks = uiState.standaloneTasks,
+            taskWeekdays = prefs.taskWeekdays,
+            weekdayIndexMonZero = uiState.todayWeekdayIndex,
+            nowMinutesOfDay = 0
+        )
+    }
+
+    val heroClassName = nextClass?.title ?: prefs.nextClassName.ifBlank { "No classes scheduled yet" }
+    val heroClassLoc = nextClass?.locationOrNote?.ifBlank { prefs.schoolName } ?: prefs.nextClassLocation
+    val heroClassTime = nextClass?.scheduledTimeMinutes ?: prefs.nextClassTimeMinutes
+    val heroDaysMask = nextClass?.let { prefs.taskWeekdays[it.id] ?: WeekdaySchedule.MWF }
+    val leaveBy = TimeFormatting.calculateLeaveByMinutes(heroClassTime, commute)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Next Class Hero Card
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -728,31 +986,47 @@ private fun StudentModeSection(
                             tint = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         Text(
-                            text = "Your next class starts at ${ScheduleEngine.formatMinutesOfDay(classTime)}",
+                            text = if (nextClass != null || prefs.nextClassName.isNotBlank()) {
+                                "Next class starts at ${TimeFormatting.formatMinutesOfDay(heroClassTime)}"
+                            } else {
+                                "College Class Schedule"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                     }
                     Text(
-                        text = "Class: $className",
+                        text = heroClassName,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer
                     )
-                    Text(
-                        text = "Location: $classLoc",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                    Text(
-                        text = "Leave by: ${ScheduleEngine.formatMinutesOfDay(leaveBy)} ($commute min travel)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
+                    if (heroClassLoc.isNotBlank()) {
+                        Text(
+                            text = "Location: $heroClassLoc",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    if (heroDaysMask != null) {
+                        Text(
+                            text = "Repeats weekly: ${WeekdaySchedule.formatDaysShort(heroDaysMask)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                        )
+                    }
+                    if (nextClass != null || prefs.nextClassName.isNotBlank()) {
+                        Text(
+                            text = "Leave by: ${TimeFormatting.formatMinutesOfDay(leaveBy)} ($commute min travel)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
                 }
             }
         }
 
+        // Recurring College Classes List
         item {
             Card(
                 shape = MaterialTheme.shapes.large,
@@ -764,7 +1038,148 @@ private fun StudentModeSection(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Edit Class Details", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("My Recurring College Classes", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Automatically repeat every week on your chosen days",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                editingClass = null
+                                showClassDialog = true
+                            },
+                            modifier = Modifier.testTag("add_college_class_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Class")
+                        }
+                    }
+
+                    if (uiState.collegeClasses.isEmpty()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No recurring classes added yet. Tap \"Add Class\" to schedule lectures or labs (e.g., Mon/Wed/Fri or Tue/Thu).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        uiState.collegeClasses.forEachIndexed { idx, cls ->
+                            if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            val clsDays = prefs.taskWeekdays[cls.id] ?: WeekdaySchedule.MWF
+                            val clsStart = cls.scheduledTimeMinutes ?: 570
+                            val clsLeave = TimeFormatting.calculateLeaveByMinutes(clsStart, commute)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = cls.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (cls.isSampleData) {
+                                            SampleBadge()
+                                        }
+                                    }
+                                    Text(
+                                        text = buildString {
+                                            append(TimeFormatting.formatMinutesOfDay(clsStart))
+                                            append(" • ")
+                                            append("${cls.estimatedMinutes} min")
+                                            if (cls.locationOrNote.isNotBlank()) {
+                                                append(" • ${cls.locationOrNote}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Repeat,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "${WeekdaySchedule.formatDaysShort(clsDays)} • Leave by ${TimeFormatting.formatMinutesOfDay(clsLeave)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingClass = cls
+                                        showClassDialog = true
+                                    },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = "Edit ${cls.title}",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteCollegeClass(cls.id) },
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = "Delete ${cls.title}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // School & Travel Time Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Campus & Travel Settings", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(
                         value = schoolName,
                         onValueChange = { schoolName = it },
@@ -772,46 +1187,36 @@ private fun StudentModeSection(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = className,
-                        onValueChange = { className = it },
-                        label = { Text("Class name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = classLoc,
-                        onValueChange = { classLoc = it },
-                        label = { Text("Building & room") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    TimeAdjusterRow(
-                        label = "Class start time",
-                        minutesOfDay = classTime,
-                        onMinutesChange = { classTime = it }
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Travel time: $commute min", style = MaterialTheme.typography.bodyMedium)
+                        Text("Campus travel time: $commute min", style = MaterialTheme.typography.bodyMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(onClick = { commute = (commute - 5).coerceAtLeast(0) }) { Text("-5m") }
                             FilledTonalButton(onClick = { commute = (commute + 5).coerceAtMost(120) }) { Text("+5m") }
                         }
                     }
                     Button(
-                        onClick = { onUpdateStudentProfile(schoolName, className, classLoc, classTime, commute) },
+                        onClick = {
+                            onUpdateStudentProfile(
+                                schoolName,
+                                heroClassName,
+                                heroClassLoc,
+                                heroClassTime,
+                                commute
+                            )
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save Class Reminder")
+                        Text("Save Campus Settings")
                     }
                 }
             }
         }
 
+        // Honest Integrations Note
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -827,7 +1232,7 @@ private fun StudentModeSection(
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        text = "Canvas LMS and Google Calendar are not connected yet. Life never fabricates external assignments — enter your own classes and deadlines above until OAuth integrations are added in Settings.",
+                        text = "Canvas LMS and Google Calendar are not connected yet. Life never fabricates external assignments — enter your own recurring classes and deadlines above until OAuth integrations are added in Settings.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -835,4 +1240,145 @@ private fun StudentModeSection(
             }
         }
     }
+
+    if (showClassDialog) {
+        val currentCls = editingClass
+        CollegeClassEditorDialog(
+            initialClass = currentCls,
+            initialDaysMask = currentCls?.let { prefs.taskWeekdays[it.id] } ?: WeekdaySchedule.MWF,
+            onDismiss = {
+                showClassDialog = false
+                editingClass = null
+            },
+            onSave = { id, name, loc, startTime, duration, mask, reminder ->
+                onSaveCollegeClass(id, name, loc, startTime, duration, mask, reminder)
+                showClassDialog = false
+                editingClass = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun CollegeClassEditorDialog(
+    initialClass: LifeTask?,
+    initialDaysMask: Int,
+    onDismiss: () -> Unit,
+    onSave: (
+        existingTaskId: Long,
+        className: String,
+        location: String,
+        startTimeMinutes: Int,
+        durationMinutes: Int,
+        daysMask: Int,
+        reminderEnabled: Boolean
+    ) -> Unit
+) {
+    var className by remember { mutableStateOf(initialClass?.title ?: "") }
+    var location by remember { mutableStateOf(initialClass?.locationOrNote ?: "") }
+    var startTime by remember { mutableIntStateOf(initialClass?.scheduledTimeMinutes ?: 570) }
+    var duration by remember { mutableIntStateOf(initialClass?.estimatedMinutes ?: 60) }
+    var daysMask by remember { mutableIntStateOf(initialDaysMask) }
+    var reminderEnabled by remember { mutableStateOf(initialClass?.reminderEnabled ?: true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = if (initialClass == null) "Add Recurring Class" else "Edit Recurring Class",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                Text(
+                    text = "Repeats automatically every week on selected days.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = className,
+                    onValueChange = { className = it },
+                    label = { Text("Class or course name") },
+                    placeholder = { Text("e.g., Biology 101, Calculus II") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("class_name_input")
+                )
+                OutlinedTextField(
+                    value = location,
+                    onValueChange = { location = it },
+                    label = { Text("Building & room (optional)") },
+                    placeholder = { Text("e.g., Science Hall 204") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TimeAdjusterRow(
+                    label = "Class start time",
+                    minutesOfDay = startTime,
+                    onMinutesChange = { startTime = it }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Length: $duration min", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { duration = (duration - 15).coerceAtLeast(30) }) { Text("-15m") }
+                        OutlinedButton(onClick = { duration = (duration + 15).coerceAtMost(240) }) { Text("+15m") }
+                    }
+                }
+                WeekdaySelectorRow(
+                    daysMask = daysMask,
+                    onDaysMaskChange = { daysMask = it },
+                    label = "Class days (repeats weekly)",
+                    showPresets = true
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Leave-by reminder check-in", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = reminderEnabled,
+                        onCheckedChange = { reminderEnabled = it }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        initialClass?.id ?: 0L,
+                        className,
+                        location,
+                        startTime,
+                        duration,
+                        daysMask,
+                        reminderEnabled
+                    )
+                },
+                enabled = className.isNotBlank(),
+                modifier = Modifier.testTag("save_college_class_button")
+            ) {
+                Text("Save Class")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
