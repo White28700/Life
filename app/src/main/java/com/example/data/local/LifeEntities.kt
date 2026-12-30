@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -53,7 +54,44 @@ data class TaskEntity(
     val completedAtMillis: Long? = null,
     val locationOrNote: String = "",
     val reminderEnabled: Boolean = false,
-    val isSampleData: Boolean = false
+    val isSampleData: Boolean = false,
+    // v2: completed one-time tasks are archived (kept, hidden) at day rollover instead of deleted.
+    @ColumnInfo(defaultValue = "0") val isArchived: Boolean = false,
+    // v2: local epoch day the task is anchored to (monthly recurrence day-of-month; one-time date).
+    val anchorEpochDay: Long? = null
+)
+
+/**
+ * v2: permanent history — one row per completed item per day. Never deleted by day rollover.
+ * Keeps a title snapshot so history survives later renames or deletion of the task.
+ */
+@Entity(
+    tableName = "task_completions",
+    indices = [Index(value = ["epochDay"]), Index(value = ["taskId", "epochDay"])]
+)
+data class TaskCompletionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val taskId: Long,
+    val routineId: Long?,
+    val titleSnapshot: String,
+    val epochDay: Long,
+    val completedAtMillis: Long,
+    val xpAwarded: Int,
+    @ColumnInfo(defaultValue = "0") val routineBonusXp: Int = 0,
+    @ColumnInfo(defaultValue = "DONE") val status: String = "DONE",
+    @ColumnInfo(defaultValue = "0") val isSampleData: Boolean = false
+)
+
+/** v2: one summary row per closed day, written at day rollover. Drives streaks and history. */
+@Entity(tableName = "day_logs")
+data class DayLogEntity(
+    @PrimaryKey val epochDay: Long,
+    val xpEarned: Int,
+    val xpGoal: Int,
+    val goalMet: Boolean,
+    val itemsCompleted: Int,
+    val itemsPlanned: Int,
+    val closedAtMillis: Long
 )
 
 data class RoutineWithTasks(
@@ -63,4 +101,29 @@ data class RoutineWithTasks(
         entityColumn = "routineId"
     )
     val tasks: List<TaskEntity>
+)
+
+/**
+ * v3: today-only changes to an item's time (extend, push later, pause). Keyed by day, so the
+ * task's saved schedule is never touched and the next day starts clean.
+ */
+@Entity(tableName = "day_adjustments", primaryKeys = ["epochDay", "taskId"])
+data class DayAdjustmentEntity(
+    val epochDay: Long,
+    val taskId: Long,
+    val startOverrideMinutes: Int? = null,
+    val durationOverrideMinutes: Int? = null,
+    val pausedAtMillis: Long? = null
+)
+
+/** v3: the user's top priorities for a day (free text, optionally linked to a task). */
+@Entity(tableName = "daily_priorities", indices = [Index(value = ["epochDay"])])
+data class DailyPriorityEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val epochDay: Long,
+    val title: String,
+    val taskId: Long? = null,
+    val sortOrder: Int = 0,
+    val isDone: Boolean = false,
+    val createdAtMillis: Long
 )

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AlarmChallengeType
@@ -18,7 +19,7 @@ import com.example.domain.scheduling.WeekdaySchedule
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.lifeDataStore: DataStore<Preferences> by preferencesDataStore(name = "life_user_prefs")
+internal val Context.lifeDataStore: DataStore<Preferences> by preferencesDataStore(name = "life_user_prefs")
 
 class UserPreferencesStore(
     private val dataStore: DataStore<Preferences>
@@ -75,6 +76,96 @@ class UserPreferencesStore(
         val WIND_DOWN_LEAD_MINUTES = intPreferencesKey("wind_down_lead_minutes")
         val LEAVE_BY_REMINDER_ENABLED = booleanPreferencesKey("leave_by_reminder_enabled")
         val TASK_WEEKDAYS_MAP = stringPreferencesKey("task_weekdays_map")
+
+        // Data-safety bookkeeping
+        val DEFAULTS_PERSISTED_V1 = booleanPreferencesKey("defaults_persisted_v1")
+
+        // Day rollover & honest streaks (Phase 1)
+        val LAST_ACTIVE_EPOCH_DAY = longPreferencesKey("last_active_epoch_day")
+        val STREAK_COUNTED_EPOCH_DAY = longPreferencesKey("streak_counted_epoch_day")
+        val LONGEST_BEFORE_COUNT = intPreferencesKey("longest_streak_before_count")
+
+        // Home page layout & weather
+        val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
+        val HOME_HIDDEN_SECTIONS = stringPreferencesKey("home_hidden_sections")
+        val HOME_COLLAPSED_SECTIONS = stringPreferencesKey("home_collapsed_sections")
+        val HOME_SIMPLE_MODE = booleanPreferencesKey("home_simple_mode")
+        val WEATHER_ENABLED = booleanPreferencesKey("weather_enabled")
+        val WEATHER_CACHE = stringPreferencesKey("weather_cache_json")
+    }
+
+    override suspend fun initializeLastActiveDay(todayEpochDay: Long) {
+        dataStore.edit { prefs ->
+            if (prefs[Keys.LAST_ACTIVE_EPOCH_DAY] == null) prefs[Keys.LAST_ACTIVE_EPOCH_DAY] = todayEpochDay
+        }
+    }
+
+    override suspend fun closeDay(closedEpochDay: Long, todayEpochDay: Long): Pair<Int, Int> {
+        var closedXp = 0
+        var closedGoal = 0
+        dataStore.edit { prefs ->
+            closedXp = prefs[Keys.DAILY_XP] ?: 0
+            closedGoal = prefs[Keys.DAILY_XP_GOAL] ?: 200
+            val goalMetOnClosedDay = prefs[Keys.STREAK_COUNTED_EPOCH_DAY] == closedEpochDay
+            val skippedWholeDays = todayEpochDay - closedEpochDay > 1
+            if (!goalMetOnClosedDay || skippedWholeDays) {
+                prefs[Keys.STREAK_DAYS] = 0
+            }
+            prefs[Keys.DAILY_XP] = 0
+            prefs[Keys.ALARM_DISMISSED] = false
+            prefs[Keys.CHECKED_BRING] = ""
+            prefs[Keys.LAST_ACTIVE_EPOCH_DAY] = todayEpochDay
+        }
+        return closedXp to closedGoal
+    }
+
+    override suspend fun persistCurrentDefaultsIfNeeded() {
+        dataStore.edit { prefs ->
+            if (prefs[Keys.DEFAULTS_PERSISTED_V1] == true) return@edit
+            // Built-in defaults as of schema v1. Values here must match the fallbacks used in
+            // [userPreferences] at the time this ran; they are frozen on purpose.
+            val d = UserPreferences()
+            fun <T> keep(key: Preferences.Key<T>, value: T) {
+                if (prefs[key] == null) prefs[key] = value
+            }
+            keep(Keys.USER_NAME, d.userName)
+            keep(Keys.LIFESTYLE, d.lifestyle.name)
+            keep(Keys.WAKE_TIME, d.wakeTimeMinutes)
+            keep(Keys.BED_TIME, d.bedtimeMinutes)
+            keep(Keys.ALARM_CHALLENGE, d.alarmChallengeType.name)
+            keep(Keys.ALARM_DIFFICULTY, d.challengeDifficulty.name)
+            keep(Keys.WORKPLACE, d.workplace)
+            keep(Keys.JOB_TITLE, d.jobTitle)
+            keep(Keys.SHIFT_START, d.shiftStartMinutes)
+            keep(Keys.SHIFT_END, d.shiftEndMinutes)
+            keep(Keys.COMMUTE_MINUTES, d.commuteMinutes)
+            keep(Keys.WORK_DAYS_MASK, d.workDaysMask)
+            keep(Keys.SCHOOL_NAME, d.schoolName)
+            keep(Keys.NEXT_CLASS_NAME, d.nextClassName)
+            keep(Keys.NEXT_CLASS_LOC, d.nextClassLocation)
+            keep(Keys.NEXT_CLASS_TIME, d.nextClassTimeMinutes)
+            keep(Keys.CLASS_COMMUTE, d.classCommuteMinutes)
+            keep(Keys.MEAL_PLANNING_ENABLED, d.mealPlanningEnabled)
+            keep(Keys.BREAKFAST_PLAN, d.breakfastPlan.joinToString("|"))
+            keep(Keys.FAVORITE_BREAKFASTS, d.favoriteBreakfasts.joinToString("|"))
+            keep(Keys.OUTFIT_RULES, d.outfitRules.joinToString("|"))
+            keep(Keys.BRING_ITEMS, d.bringChecklist.joinToString("|"))
+            keep(Keys.RESTRICTED_APPS, d.restrictedApps.joinToString("|"))
+            keep(Keys.EMERGENCY_OVERRIDE, d.emergencyOverrideEnabled)
+            keep(Keys.TOTAL_XP, d.totalXp)
+            keep(Keys.DAILY_XP, d.dailyXp)
+            keep(Keys.DAILY_XP_GOAL, d.dailyXpGoal)
+            keep(Keys.STREAK_DAYS, d.currentStreakDays)
+            keep(Keys.LONGEST_STREAK, d.longestStreakDays)
+            keep(Keys.TASKS_COMPLETED, d.totalTasksCompleted)
+            keep(Keys.ROUTINES_COMPLETED, d.totalRoutinesCompleted)
+            keep(Keys.THEME_MODE, d.themeMode.name)
+            keep(Keys.MORNING_REMINDER_ENABLED, d.morningReminderEnabled)
+            keep(Keys.NIGHT_REMINDER_ENABLED, d.nightReminderEnabled)
+            keep(Keys.WIND_DOWN_LEAD_MINUTES, d.windDownLeadMinutes)
+            keep(Keys.LEAVE_BY_REMINDER_ENABLED, d.leaveByReminderEnabled)
+            prefs[Keys.DEFAULTS_PERSISTED_V1] = true
+        }
     }
 
     override val userPreferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -146,7 +237,15 @@ class UserPreferencesStore(
             nightReminderEnabled = prefs[Keys.NIGHT_REMINDER_ENABLED] ?: true,
             windDownLeadMinutes = prefs[Keys.WIND_DOWN_LEAD_MINUTES] ?: 45,
             leaveByReminderEnabled = prefs[Keys.LEAVE_BY_REMINDER_ENABLED] ?: true,
-            taskWeekdays = WeekdaySchedule.decodeTaskDaysMap(prefs[Keys.TASK_WEEKDAYS_MAP])
+            taskWeekdays = WeekdaySchedule.decodeTaskDaysMap(prefs[Keys.TASK_WEEKDAYS_MAP]),
+            lastActiveEpochDay = prefs[Keys.LAST_ACTIVE_EPOCH_DAY],
+            streakCountedEpochDay = prefs[Keys.STREAK_COUNTED_EPOCH_DAY],
+            homeSectionOrder = splitList(prefs[Keys.HOME_SECTION_ORDER]),
+            homeHiddenSections = splitList(prefs[Keys.HOME_HIDDEN_SECTIONS]).toSet(),
+            homeCollapsedSections = splitList(prefs[Keys.HOME_COLLAPSED_SECTIONS]).toSet(),
+            homeSimpleMode = prefs[Keys.HOME_SIMPLE_MODE] ?: false,
+            weatherEnabled = prefs[Keys.WEATHER_ENABLED] ?: false,
+            weatherCacheJson = prefs[Keys.WEATHER_CACHE]
         )
     }
 
@@ -367,7 +466,12 @@ class UserPreferencesStore(
         }
     }
 
-    override suspend fun recordXpDelta(xpDelta: Int, taskCompletedDelta: Int, routineCompletedDelta: Int) {
+    override suspend fun recordXpDelta(
+        xpDelta: Int,
+        taskCompletedDelta: Int,
+        routineCompletedDelta: Int,
+        todayEpochDay: Long
+    ) {
         dataStore.edit { prefs ->
             val currentTotal = prefs[Keys.TOTAL_XP] ?: 340
             val currentDaily = prefs[Keys.DAILY_XP] ?: 65
@@ -386,10 +490,19 @@ class UserPreferencesStore(
             prefs[Keys.DAILY_XP] = newDaily
             prefs[Keys.TASKS_COMPLETED] = (currentTasks + taskCompletedDelta).coerceAtLeast(0)
             prefs[Keys.ROUTINES_COMPLETED] = (currentRoutines + routineCompletedDelta).coerceAtLeast(0)
-            if (xpDelta > 0 && currentDaily < dailyGoal && newDaily >= dailyGoal) {
+            // Streak: +1 once per day when today's XP first reaches the goal; given back if
+            // un-checking drops today below the goal again (no farming by toggling).
+            val countedToday = prefs[Keys.STREAK_COUNTED_EPOCH_DAY] == todayEpochDay
+            if (!countedToday && xpDelta > 0 && newDaily >= dailyGoal) {
                 val updatedStreak = currentStreak + 1
+                prefs[Keys.LONGEST_BEFORE_COUNT] = longestStreak
                 prefs[Keys.STREAK_DAYS] = updatedStreak
                 prefs[Keys.LONGEST_STREAK] = maxOf(longestStreak, updatedStreak)
+                prefs[Keys.STREAK_COUNTED_EPOCH_DAY] = todayEpochDay
+            } else if (countedToday && xpDelta < 0 && newDaily < dailyGoal) {
+                prefs[Keys.STREAK_DAYS] = (currentStreak - 1).coerceAtLeast(0)
+                prefs[Keys.LONGEST_STREAK] = prefs[Keys.LONGEST_BEFORE_COUNT] ?: longestStreak
+                prefs.remove(Keys.STREAK_COUNTED_EPOCH_DAY)
             }
         }
     }
@@ -451,4 +564,32 @@ class UserPreferencesStore(
             }
         }
     }
+
+    override suspend fun updateHomeLayout(
+        order: List<String>,
+        hidden: Set<String>,
+        collapsed: Set<String>,
+        simpleMode: Boolean
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HOME_SECTION_ORDER] = order.joinToString(",")
+            prefs[Keys.HOME_HIDDEN_SECTIONS] = hidden.sorted().joinToString(",")
+            prefs[Keys.HOME_COLLAPSED_SECTIONS] = collapsed.sorted().joinToString(",")
+            prefs[Keys.HOME_SIMPLE_MODE] = simpleMode
+        }
+    }
+
+    override suspend fun setWeatherEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.WEATHER_ENABLED] = enabled
+            if (!enabled) prefs.remove(Keys.WEATHER_CACHE)
+        }
+    }
+
+    override suspend fun saveWeatherCache(json: String) {
+        dataStore.edit { prefs -> prefs[Keys.WEATHER_CACHE] = json }
+    }
+
+    private fun splitList(raw: String?): List<String> =
+        raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 }

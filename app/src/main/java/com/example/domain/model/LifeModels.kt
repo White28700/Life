@@ -107,11 +107,100 @@ data class LocalDateInfo(
     val monthIndexZeroBased: Int, // 0 = Jan .. 11 = Dec
     val dayOfMonth: Int,
     val hourOfDay: Int,           // 0..23
-    val minuteOfHour: Int         // 0..59
+    val minuteOfHour: Int,        // 0..59
+    val epochDay: Long = 0L       // local calendar day: days since 1970-01-01
 ) {
     val minutesOfDay: Int
         get() = hourOfDay * 60 + minuteOfHour
 }
+
+/** Calendar math on local epoch days, kept pure Kotlin (minSdk 24 has no java.time). */
+object EpochDays {
+    /** 0 = Monday .. 6 = Sunday. 1970-01-01 was a Thursday. */
+    fun weekdayIndexMonZero(epochDay: Long): Int = (epochDay.mod(7L).toInt() + 3) % 7
+
+    /** Returns (year, month 1..12, day 1..31) for an epoch day (proleptic Gregorian). */
+    fun civil(epochDay: Long): Triple<Int, Int, Int> {
+        val z = epochDay + 719468
+        val era = z.floorDiv(146097L)
+        val doe = z - era * 146097
+        val yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+        val doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        val mp = (5 * doy + 2) / 153
+        val d = (doy - (153 * mp + 2) / 5 + 1).toInt()
+        val m = (if (mp < 10) mp + 3 else mp - 9).toInt()
+        val y = (yoe + era * 400 + if (m <= 2) 1 else 0).toInt()
+        return Triple(y, m, d)
+    }
+
+    fun daysInMonth(year: Int, month: Int): Int = when (month) {
+        2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+        4, 6, 9, 11 -> 30
+        else -> 31
+    }
+
+    /** True when [epochDay] is the monthly repeat of [anchorEpochDay] (31st → last day of short months). */
+    fun isMonthlyRepeat(anchorEpochDay: Long, epochDay: Long): Boolean {
+        if (epochDay < anchorEpochDay) return false
+        val anchorDom = civil(anchorEpochDay).third
+        val (y, m, d) = civil(epochDay)
+        return d == minOf(anchorDom, daysInMonth(y, m))
+    }
+}
+
+/** Whether a task recurs on a given day; one place for every recurrence rule. */
+object RecurrenceRules {
+    /**
+     * @param epochDay the day being planned, or null for legacy callers (no date-based rules).
+     * @param todayEpochDay today's local day, used so unfinished one-time tasks roll forward.
+     */
+    fun appliesOn(
+        task: LifeTask,
+        weekdayIndexMonZero: Int?,
+        weekdayMask: Int,
+        epochDay: Long?,
+        todayEpochDay: Long?
+    ): Boolean = when (task.recurrence) {
+        TaskRecurrence.DAILY -> true
+        TaskRecurrence.WEEKLY, TaskRecurrence.CUSTOM ->
+            weekdayIndexMonZero == null ||
+                com.example.domain.scheduling.WeekdaySchedule.isScheduledOnDay(weekdayMask, weekdayIndexMonZero)
+        TaskRecurrence.MONTHLY -> {
+            val anchor = task.anchorEpochDay
+            epochDay == null || anchor == null || EpochDays.isMonthlyRepeat(anchor, epochDay)
+        }
+        TaskRecurrence.ONCE -> {
+            // A one-time task shows on its day; if not done yet it stays on "today" until finished.
+            if (epochDay == null || todayEpochDay == null) true
+            else epochDay == maxOf(task.anchorEpochDay ?: todayEpochDay, todayEpochDay)
+        }
+    }
+}
+
+/** v2 history: one completed item on one day. */
+data class CompletionRecord(
+    val id: Long = 0L,
+    val taskId: Long,
+    val routineId: Long?,
+    val titleSnapshot: String,
+    val epochDay: Long,
+    val completedAtMillis: Long,
+    val xpAwarded: Int,
+    val routineBonusXp: Int = 0,
+    val status: String = CompletionStatus.DONE,
+    val isSampleData: Boolean = false
+)
+
+/** v2 history: summary of one closed day. */
+data class DayLogRecord(
+    val epochDay: Long,
+    val xpEarned: Int,
+    val xpGoal: Int,
+    val goalMet: Boolean,
+    val itemsCompleted: Int,
+    val itemsPlanned: Int,
+    val closedAtMillis: Long
+)
 
 /**
  * Pure Kotlin domain model for a Life routine.
@@ -148,7 +237,9 @@ data class LifeTask(
     val completedAtMillis: Long? = null,
     val locationOrNote: String = "",
     val reminderEnabled: Boolean = false,
-    val isSampleData: Boolean = false
+    val isSampleData: Boolean = false,
+    val isArchived: Boolean = false,
+    val anchorEpochDay: Long? = null
 )
 
 /**
@@ -219,7 +310,19 @@ data class UserPreferences(
     val nightReminderEnabled: Boolean = true,
     val windDownLeadMinutes: Int = 45,
     val leaveByReminderEnabled: Boolean = true,
-    val taskWeekdays: Map<Long, Int> = emptyMap()
+    val taskWeekdays: Map<Long, Int> = emptyMap(),
+    /** Local day the app last opened a day on; null until the first rollover check ever runs. */
+    val lastActiveEpochDay: Long? = null,
+    /** Day whose XP goal already added +1 to the streak (so re-checking can't add it twice). */
+    val streakCountedEpochDay: Long? = null,
+    /** Home section ids in display order; empty = the default layout. */
+    val homeSectionOrder: List<String> = emptyList(),
+    val homeHiddenSections: Set<String> = emptySet(),
+    val homeCollapsedSections: Set<String> = emptySet(),
+    val homeSimpleMode: Boolean = false,
+    /** Opt-in: weather uses the device location and the free Open-Meteo service. */
+    val weatherEnabled: Boolean = false,
+    val weatherCacheJson: String? = null
 ) {
     val canResetDemoStats: Boolean
         get() = !hasPersonalProgress && !demoStatsCleared
@@ -316,4 +419,31 @@ data class PersonalSetupRequest(
     val nightReminderEnabled: Boolean,
     val windDownLeadMinutes: Int,
     val leaveByReminderEnabled: Boolean
+)
+
+/** Values of [CompletionRecord.status]. */
+object CompletionStatus {
+    const val DONE = "DONE"
+    /** The user chose not to do it today: kept in history, earns no XP, never counted as done. */
+    const val SKIPPED = "SKIPPED"
+}
+
+/** Today-only change to one item's timing; the task's saved schedule is never modified. */
+data class DayAdjustment(
+    val epochDay: Long,
+    val taskId: Long,
+    val startOverrideMinutes: Int? = null,
+    val durationOverrideMinutes: Int? = null,
+    val pausedAtMillis: Long? = null
+)
+
+/** One of the user's top priorities for a day. */
+data class DailyPriority(
+    val id: Long = 0L,
+    val epochDay: Long,
+    val title: String,
+    val taskId: Long? = null,
+    val sortOrder: Int = 0,
+    val isDone: Boolean = false,
+    val createdAtMillis: Long = 0L
 )

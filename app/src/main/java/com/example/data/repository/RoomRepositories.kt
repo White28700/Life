@@ -1,7 +1,17 @@
 package com.example.data.repository
 
+import com.example.data.local.CompletionDao
+import com.example.data.local.DailyPriorityDao
+import com.example.data.local.DayAdjustmentDao
+import com.example.data.local.DayLogDao
 import com.example.data.local.RoutineDao
 import com.example.data.local.TaskDao
+import com.example.domain.model.CompletionRecord
+import com.example.domain.model.DailyPriority
+import com.example.domain.model.DayAdjustment
+import com.example.domain.model.DayLogRecord
+import com.example.domain.repository.DayPlanRepository
+import com.example.domain.repository.HistoryRepository
 import com.example.data.local.toDomain
 import com.example.data.local.toEntity
 import com.example.domain.model.LifeRoutine
@@ -60,6 +70,43 @@ class RoomTaskRepository(
 
     override suspend fun countTasks(): Int =
         taskDao.countTasks()
+
+    override suspend fun archiveCompletedOneTimeTasks(): Int =
+        taskDao.archiveCompletedOneTimeTasks()
+
+    override suspend fun anchorUnanchoredTasks(epochDay: Long): Int =
+        taskDao.anchorUnanchoredTasks(epochDay)
+}
+
+class RoomHistoryRepository(
+    private val completionDao: CompletionDao,
+    private val dayLogDao: DayLogDao
+) : HistoryRepository {
+
+    override suspend fun recordCompletion(record: CompletionRecord): Long =
+        completionDao.insert(record.toEntity())
+
+    override suspend fun latestCompletion(taskId: Long, epochDay: Long): CompletionRecord? =
+        completionDao.latestForTaskOnDay(taskId, epochDay)?.toDomain()
+
+    override suspend fun routineBonusCompletion(routineId: Long, epochDay: Long): CompletionRecord? =
+        completionDao.routineBonusRowOnDay(routineId, epochDay)?.toDomain()
+
+    override suspend fun setRoutineBonus(completionId: Long, bonusXp: Int) =
+        completionDao.setRoutineBonus(completionId, bonusXp)
+
+    override suspend fun deleteCompletion(completionId: Long) =
+        completionDao.deleteById(completionId)
+
+    override suspend fun completionsForDay(epochDay: Long): List<CompletionRecord> =
+        completionDao.forDay(epochDay).map { it.toDomain() }
+
+    override suspend fun dayLog(epochDay: Long): DayLogRecord? =
+        dayLogDao.get(epochDay)?.toDomain()
+
+    override suspend fun insertDayLogIfAbsent(log: DayLogRecord) {
+        dayLogDao.insertIfAbsent(log.toEntity())
+    }
 }
 
 class RoomRoutineRepository(
@@ -86,4 +133,45 @@ class RoomRoutineRepository(
 
     override suspend fun countRoutines(): Int =
         routineDao.countRoutines()
+}
+
+class RoomDayPlanRepository(
+    private val adjustmentDao: DayAdjustmentDao,
+    private val priorityDao: DailyPriorityDao,
+    private val completionDao: CompletionDao
+) : DayPlanRepository {
+
+    override fun observeAdjustments(epochDay: Long): Flow<List<DayAdjustment>> =
+        adjustmentDao.observeForDay(epochDay).map { list -> list.map { it.toDomain() } }
+
+    override suspend fun adjustmentsForDay(epochDay: Long): List<DayAdjustment> =
+        adjustmentDao.forDay(epochDay).map { it.toDomain() }
+
+    override suspend fun adjustment(epochDay: Long, taskId: Long): DayAdjustment? =
+        adjustmentDao.get(epochDay, taskId)?.toDomain()
+
+    override suspend fun saveAdjustments(adjustments: List<DayAdjustment>) =
+        adjustmentDao.upsertAll(adjustments.map { it.toEntity() })
+
+    override fun observePriorities(epochDay: Long): Flow<List<DailyPriority>> =
+        priorityDao.observeForDay(epochDay).map { list -> list.map { it.toDomain() } }
+
+    override suspend fun prioritiesForDay(epochDay: Long): List<DailyPriority> =
+        priorityDao.forDay(epochDay).map { it.toDomain() }
+
+    override suspend fun priority(id: Long): DailyPriority? = priorityDao.get(id)?.toDomain()
+
+    override suspend fun insertPriority(priority: DailyPriority): Long =
+        priorityDao.insert(priority.toEntity())
+
+    override suspend fun updatePriority(priority: DailyPriority) =
+        priorityDao.update(priority.toEntity())
+
+    override suspend fun deletePriority(id: Long) = priorityDao.deleteById(id)
+
+    override fun observeCompletions(epochDay: Long): Flow<List<CompletionRecord>> =
+        completionDao.observeForDay(epochDay).map { list -> list.map { it.toDomain() } }
+
+    override suspend fun latestCompletionWithStatus(taskId: Long, epochDay: Long, status: String): CompletionRecord? =
+        completionDao.latestWithStatus(taskId, epochDay, status)?.toDomain()
 }

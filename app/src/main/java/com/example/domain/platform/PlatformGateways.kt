@@ -10,6 +10,12 @@ import com.example.domain.model.LocalDateInfo
 interface ClockProvider {
     fun currentTimeMillis(): Long
     fun currentLocalDateInfo(): LocalDateInfo
+
+    /** Today's local calendar day (days since 1970-01-01 in the user's time zone). */
+    fun currentEpochDay(): Long = currentLocalDateInfo().epochDay
+
+    /** The local calendar day a timestamp falls on. Platform clocks override with time-zone rules. */
+    fun epochDayOf(millis: Long): Long = millis.floorDiv(86_400_000L)
 }
 
 /**
@@ -45,4 +51,26 @@ interface AlarmGateway {
  */
 interface WidgetGateway {
     fun notifyScheduleUpdated()
+}
+
+/** Current conditions and today's range at the user's approximate location. */
+data class WeatherSnapshot(
+    val temperatureNow: Int,
+    val high: Int,
+    val low: Int,
+    /** WMO weather code (0 clear … 99 thunderstorm). */
+    val weatherCode: Int,
+    val isDay: Boolean,
+    val precipitationChance: Int?,
+    /** "F" or "C". */
+    val unit: String,
+    val fetchedAtMillis: Long
+)
+
+/** Opt-in weather. Implementations must only use location the user granted. */
+interface WeatherGateway {
+    fun hasLocationPermission(): Boolean
+    suspend fun fetchCurrent(): WeatherSnapshot?
+    fun encode(snapshot: WeatherSnapshot): String
+    fun decode(json: String?): WeatherSnapshot?
 }

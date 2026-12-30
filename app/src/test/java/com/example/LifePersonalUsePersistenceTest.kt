@@ -9,6 +9,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.LifeDatabase
 import com.example.data.local.UserPreferencesStore
+import com.example.data.repository.RoomDayPlanRepository
+import com.example.data.repository.RoomHistoryRepository
 import com.example.data.repository.RoomRoutineRepository
 import com.example.data.repository.RoomTaskRepository
 import com.example.domain.LifeDomainCoordinator
@@ -84,14 +86,18 @@ class LifePersonalUsePersistenceTest {
             taskRepository = RoomTaskRepository(db.taskDao()),
             routineRepository = RoomRoutineRepository(db.routineDao()),
             preferencesRepository = store,
-            clockProvider = fixedClock
+            clockProvider = fixedClock,
+            historyRepository = RoomHistoryRepository(db.completionDao(), db.dayLogDao()),
+            dayPlanRepository = RoomDayPlanRepository(db.dayAdjustmentDao(), db.dailyPriorityDao(), db.completionDao())
         )
         return TestSession(db, scope, store, coordinator)
     }
 
     private fun uniqueFiles(context: Context): Pair<String, File> {
-        val id = UUID.randomUUID().toString()
-        val dbName = "life_test_$id.db"
+        // Keep names short: Robolectric's temp dir already includes the (long) test name, and
+        // Windows paths over 260 chars make SQLite fail with SQLITE_CANTOPEN.
+        val id = UUID.randomUUID().toString().take(8)
+        val dbName = "t_$id.db"
         val prefsFile = File(context.filesDir, "life_prefs_test_$id.preferences_pb")
         return dbName to prefsFile
     }

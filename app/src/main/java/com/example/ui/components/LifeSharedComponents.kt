@@ -406,6 +406,8 @@ fun TaskEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = when {
+                        initialTask != null && initialTask.id == 0L && initialTask.isFixedCommitment -> "New Event"
+                        initialTask != null && initialTask.id == 0L -> "New Task"
                         initialTask != null && resolvedRoutineId != null -> "Edit Routine Step"
                         initialTask != null -> "Edit Task"
                         fixedRoutineId != null -> "Add Routine Step"
@@ -485,11 +487,25 @@ fun TaskEditorDialog(
                         }
                     }
 
-                    if (recurrence == TaskRecurrence.WEEKLY) {
+                    if (recurrence == TaskRecurrence.WEEKLY || recurrence == TaskRecurrence.CUSTOM) {
                         WeekdaySelectorRow(
                             daysMask = daysMask,
                             onDaysMaskChange = { daysMask = it },
                             showPresets = true
+                        )
+                    }
+                    val recurrenceHint = when (recurrence) {
+                        TaskRecurrence.ONCE ->
+                            "Shows until you complete it, then moves to your history."
+                        TaskRecurrence.MONTHLY ->
+                            "Repeats on the same date each month, starting from the day it was added."
+                        else -> null
+                    }
+                    if (recurrenceHint != null) {
+                        Text(
+                            text = recurrenceHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -661,7 +677,7 @@ fun TaskEditorDialog(
                         isFixedCommitment,
                         locationOrNote,
                         reminderEnabled,
-                        if (resolvedRoutineId == null && recurrence == TaskRecurrence.WEEKLY) daysMask else null
+                        if (resolvedRoutineId == null && (recurrence == TaskRecurrence.WEEKLY || recurrence == TaskRecurrence.CUSTOM)) daysMask else null
                     )
                     onDismiss()
                 },

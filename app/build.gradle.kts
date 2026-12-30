@@ -70,6 +70,12 @@ android {
   }
 }
 
+// Room writes each database version's schema here (app/schemas/). Keep these files in source
+// control: they are the reference every future migration is checked against.
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {

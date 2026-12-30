@@ -89,6 +89,8 @@ fun ProfileSettingsScreen(
     onResetToday: () -> Unit,
     onClearSampleData: () -> Unit,
     onReloadSampleData: () -> Unit,
+    onExportData: () -> Unit,
+    onRestoreData: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val prefs = uiState.preferences
@@ -652,6 +654,26 @@ fun ProfileSettingsScreen(
                                 .testTag("settings_sample_data_button")
                         ) {
                             Text(if (uiState.hasSampleData) "Remove Sample" else "Load Sample")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onExportData,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_export_data_button")
+                    ) {
+                        Text("Export My Data (JSON)")
+                    }
+                    if (uiState.personalItemCount == 0) {
+                        // Only offered on a fresh install, so a restore can never mix into or
+                        // overwrite anything created here.
+                        OutlinedButton(
+                            onClick = onRestoreData,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_restore_data_button")
+                        ) {
+                            Text("Restore From Backup")
                         }
                     }
                 }

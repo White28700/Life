@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,6 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,9 +48,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,8 +63,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.backup.LifeDataExporter
+import com.example.data.backup.LifeDataRestorer
 import com.example.domain.model.LifeRoutine
 import com.example.domain.model.LifeTask
+import com.example.domain.model.TaskCategory
+import com.example.domain.model.TaskRecurrence
+import com.example.ui.home.HomeActions
+import androidx.core.content.ContextCompat
 import com.example.domain.platform.AppRestrictionGateway
 import com.example.domain.platform.NotificationGateway
 import com.example.domain.scheduling.WeekdaySchedule
@@ -75,6 +88,10 @@ import com.example.ui.screens.RoutinesScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.TasksScreen
 import com.example.ui.theme.LifeTheme
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 const val ROUTE_HOME = "home"
 const val ROUTE_SCHEDULE = "schedule"
@@ -113,13 +130,16 @@ class MainActivity : ComponentActivity() {
             val viewModel: LifeViewModel = viewModel(
                 factory = LifeViewModel.Factory(
                     coordinator = appContainer.coordinator,
-                    clockProvider = appContainer.clockProvider
+                    clockProvider = appContainer.clockProvider,
+                    weatherGateway = appContainer.weatherGateway
                 )
             )
             LifeAppRoot(
                 viewModel = viewModel,
                 notificationGateway = appContainer.notificationGateway,
-                appRestrictionGateway = appContainer.appRestrictionGateway
+                appRestrictionGateway = appContainer.appRestrictionGateway,
+                dataExporter = appContainer.dataExporter,
+                dataRestorer = appContainer.dataRestorer
             )
         }
     }
@@ -129,7 +149,9 @@ class MainActivity : ComponentActivity() {
 private fun LifeAppRoot(
     viewModel: LifeViewModel,
     notificationGateway: NotificationGateway,
-    appRestrictionGateway: AppRestrictionGateway
+    appRestrictionGateway: AppRestrictionGateway,
+    dataExporter: LifeDataExporter,
+    dataRestorer: LifeDataRestorer
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -196,6 +218,59 @@ private fun LifeAppRoot(
         }
     }
 
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val result = runCatching {
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: error("Could not open the chosen file")
+                stream.use { dataExporter.exportTo(it, System.currentTimeMillis()) }
+            }
+            viewModel.showMessage(
+                result.fold(
+                    onSuccess = { "Exported ${it.routineCount} routines, ${it.taskCount} tasks & ${it.settingCount} settings" },
+                    onFailure = { "Export failed: ${it.message ?: "unknown error"}" }
+                )
+            )
+        }
+    }
+    val startDataExport: () -> Unit = {
+        val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        exportLauncher.launch("life-backup-$stamp.json")
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val result = runCatching {
+                val stream = context.contentResolver.openInputStream(uri)
+                    ?: error("Could not open the chosen file")
+                stream.use { dataRestorer.restoreFrom(it) }
+            }
+            val outcome = result.getOrNull()
+            if (outcome is LifeDataRestorer.Result.Restored) viewModel.onDataRestored()
+            viewModel.showMessage(
+                when (outcome) {
+                    is LifeDataRestorer.Result.Restored ->
+                        "Restored ${outcome.routineCount} routines, ${outcome.taskCount} tasks, " +
+                            "${outcome.completionCount} history entries & ${outcome.settingCount} settings"
+                    LifeDataRestorer.Result.RefusedHasPersonalData ->
+                        "Restore is only available before you add your own items"
+                    is LifeDataRestorer.Result.InvalidFile -> "Restore failed: ${outcome.reason}"
+                    null -> "Restore failed: ${result.exceptionOrNull()?.message ?: "unknown error"}"
+                }
+            )
+        }
+    }
+    val startDataRestore: () -> Unit = {
+        restoreLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+    }
+
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
         if (msg != null) {
@@ -215,6 +290,91 @@ private fun LifeAppRoot(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    // Weather is opt-in: asking for approximate location happens only when the user turns it on.
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setWeatherEnabled(true)
+        } else {
+            viewModel.showMessage("Weather needs your approximate location. You can allow it anytime.")
+        }
+    }
+    val enableWeather: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) viewModel.setWeatherEnabled(true)
+        else locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+
+    val homeActions = remember(viewModel, navController) {
+        HomeActions(
+            onComplete = { viewModel.completeFromHome(it) },
+            onSkip = { viewModel.skipTask(it) },
+            onUnskip = { viewModel.unskipTask(it) },
+            onExtend = { id, minutes -> viewModel.extendTask(id, minutes) },
+            onPush = { id, minutes -> viewModel.pushTask(id, minutes) },
+            onPause = { viewModel.pauseTask(it) },
+            onResume = { viewModel.resumeTask(it) },
+            onMoveToTomorrow = { viewModel.moveToTomorrow(it) },
+            onEditTask = { id ->
+                viewModel.uiState.value.allTasks.firstOrNull { it.id == id }?.let { task ->
+                    editingTask = task
+                    targetRoutineIdForNewStep = task.routineId
+                    showTaskDialog = true
+                }
+            },
+            onAddTask = {
+                editingTask = null
+                targetRoutineIdForNewStep = null
+                showTaskDialog = true
+            },
+            onAddEvent = {
+                // A one-time, fixed commitment at the next half hour: the editor's "New Event".
+                val now = viewModel.uiState.value.nowMinutes
+                editingTask = LifeTask(
+                    title = "",
+                    recurrence = TaskRecurrence.ONCE,
+                    scheduledTimeMinutes = ((now / 30) + 1) * 30 % 1440,
+                    estimatedMinutes = 60,
+                    isFixedCommitment = true,
+                    category = TaskCategory.PERSONAL
+                )
+                targetRoutineIdForNewStep = null
+                showTaskDialog = true
+            },
+            onAddRoutine = {
+                editingRoutine = null
+                showRoutineDialog = true
+            },
+            onOpenSchedule = { navigateTo(ROUTE_SCHEDULE) },
+            onOpenRoutines = { navigateTo(ROUTE_ROUTINES) },
+            onOpenRewards = { navigateTo(ROUTE_REWARDS) },
+            onOpenProfile = { navigateTo(ROUTE_PROFILE) },
+            onOpenOnboarding = { showOnboarding = true },
+            onClearSample = { showClearSampleDialog = true },
+            onDismissSetup = { viewModel.dismissOnboardingBanner() },
+            onTryAlarmChallenge = { showAlarmChallenge = true },
+            onSendCheckIn = triggerNotificationCheckIn,
+            onAddPriority = { title, taskId -> viewModel.addPriority(title, taskId) },
+            onTogglePriority = { viewModel.togglePriority(it) },
+            onRenamePriority = { id, title -> viewModel.renamePriority(id, title) },
+            onDeletePriority = { viewModel.deletePriority(it) },
+            onMovePriority = { id, up -> viewModel.movePriority(id, up) },
+            onCarryOverPriorities = { viewModel.carryOverPriorities() },
+            onUpdateBreakfast = { day, meal -> viewModel.updateBreakfastForDay(day, meal) },
+            onUpdateOutfit = { day, rule -> viewModel.updateOutfitForDay(day, rule) },
+            onToggleBringItem = { viewModel.toggleBringItem(it) },
+            onAddBringItem = { viewModel.addBringItem(it) },
+            onUpdateLayout = { order, hidden, collapsed, simple ->
+                viewModel.updateHomeLayout(order, hidden, collapsed, simple)
+            },
+            onEnableWeather = enableWeather,
+            onDisableWeather = { viewModel.setWeatherEnabled(false) },
+            onRefreshWeather = { viewModel.refreshWeather(force = true) }
+        )
     }
 
     LifeTheme(themeMode = uiState.preferences.themeMode) {
@@ -252,10 +412,22 @@ private fun LifeAppRoot(
                     }
                 }
             ) { innerPadding ->
+                // Home draws its colorful header behind the status bar; other pages keep the
+                // standard padding.
+                val layoutDirection = LocalLayoutDirection.current
+                val contentPadding = if (currentRoute == ROUTE_HOME) {
+                    PaddingValues(
+                        start = innerPadding.calculateStartPadding(layoutDirection),
+                        end = innerPadding.calculateEndPadding(layoutDirection),
+                        bottom = innerPadding.calculateBottomPadding()
+                    )
+                } else {
+                    innerPadding
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
+                        .padding(contentPadding)
                 ) {
                     if (useNavigationRail) {
                         NavigationRail(
@@ -286,21 +458,8 @@ private fun LifeAppRoot(
                             composable(ROUTE_HOME) {
                                 HomeScreen(
                                     uiState = uiState,
-                                    onCompleteTask = { viewModel.toggleTaskCompletion(it) },
-                                    onShiftFlexibleTasks = { viewModel.shiftFlexibleSchedule(it) },
-                                    onOpenSchedule = { navigateTo(ROUTE_SCHEDULE) },
-                                    onOpenRoutines = { navigateTo(ROUTE_ROUTINES) },
-                                    onOpenProfile = { navigateTo(ROUTE_PROFILE) },
-                                    onOpenOnboarding = { showOnboarding = true },
-                                    onClearSampleDataClick = { showClearSampleDialog = true },
-                                    onDismissOnboardingBanner = { viewModel.dismissOnboardingBanner() },
-                                    onLaunchAlarmChallenge = { showAlarmChallenge = true },
-                                    onAddTaskClick = {
-                                        editingTask = null
-                                        targetRoutineIdForNewStep = null
-                                        showTaskDialog = true
-                                    },
-                                    onSendCheckInNotification = triggerNotificationCheckIn
+                                    homeEvents = viewModel.homeEvents,
+                                    actions = homeActions
                                 )
                             }
                             composable(ROUTE_SCHEDULE) {
@@ -423,7 +582,9 @@ private fun LifeAppRoot(
                                     onSendCheckInNotification = triggerNotificationCheckIn,
                                     onResetToday = { viewModel.resetToday() },
                                     onClearSampleData = { showClearSampleDialog = true },
-                                    onReloadSampleData = { viewModel.reseedSampleData() }
+                                    onReloadSampleData = { viewModel.reseedSampleData() },
+                                    onExportData = startDataExport,
+                                    onRestoreData = startDataRestore
                                 )
                             }
                         }

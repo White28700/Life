@@ -4,6 +4,18 @@ import com.example.domain.model.AlarmChallengeType
 import com.example.domain.model.AppThemeMode
 import com.example.domain.model.ChallengeDifficulty
 import com.example.domain.model.CollegeClassDraft
+import com.example.domain.model.CompletionRecord
+import com.example.domain.model.CompletionStatus
+import com.example.domain.model.DailyPriority
+import com.example.domain.model.DayAdjustment
+import com.example.domain.repository.DayPlanRepository
+import com.example.domain.scheduling.DayAdjuster
+import com.example.domain.scheduling.PlanTimelineItem
+import com.example.domain.scheduling.TodaysPlanSummary
+import com.example.domain.model.DayLogRecord
+import com.example.domain.model.EpochDays
+import com.example.domain.repository.HistoryRepository
+import com.example.domain.scheduling.DailyPlanScheduler
 import com.example.domain.model.LifeRoutine
 import com.example.domain.model.LifeTask
 import com.example.domain.model.LifestyleType
@@ -23,6 +35,8 @@ import com.example.domain.scheduling.TimeFormatting
 import com.example.domain.scheduling.WeekdaySchedule
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Pure Kotlin application coordinator orchestrating tasks, routines, preferences,
@@ -32,22 +46,36 @@ class LifeDomainCoordinator(
     private val taskRepository: TaskRepository,
     private val routineRepository: RoutineRepository,
     private val preferencesRepository: UserPreferencesRepository,
-    private val clockProvider: ClockProvider
+    private val clockProvider: ClockProvider,
+    private val historyRepository: HistoryRepository,
+    private val dayPlanRepository: DayPlanRepository
 ) {
     val allTasks: Flow<List<LifeTask>> = taskRepository.allTasks
     val standaloneTasks: Flow<List<LifeTask>> = taskRepository.standaloneTasks
     val routineSchedules: Flow<List<RoutineSchedule>> = routineRepository.routineSchedules
     val userPreferences: Flow<UserPreferences> = preferencesRepository.userPreferences
 
+    fun observeAdjustments(epochDay: Long): Flow<List<DayAdjustment>> = dayPlanRepository.observeAdjustments(epochDay)
+    fun observeCompletions(epochDay: Long): Flow<List<CompletionRecord>> = dayPlanRepository.observeCompletions(epochDay)
+    fun observePriorities(epochDay: Long): Flow<List<DailyPriority>> = dayPlanRepository.observePriorities(epochDay)
+
+    suspend fun updateHomeLayout(order: List<String>, hidden: Set<String>, collapsed: Set<String>, simpleMode: Boolean) =
+        preferencesRepository.updateHomeLayout(order, hidden, collapsed, simpleMode)
+
+    suspend fun setWeatherEnabled(enabled: Boolean) = preferencesRepository.setWeatherEnabled(enabled)
+
+    suspend fun saveWeatherCache(json: String) = preferencesRepository.saveWeatherCache(json)
+
     // --- Task CRUD & Completion ---
 
     suspend fun insertTask(task: LifeTask, daysMask: Int? = null): Long {
-        val safeTask = if (task.routineId != null) {
-            val existingSteps = taskRepository.getTasksForRoutineOnce(task.routineId)
+        val dated = withDateAnchor(task)
+        val safeTask = if (dated.routineId != null) {
+            val existingSteps = taskRepository.getTasksForRoutineOnce(dated.routineId)
             val nextOrder = (existingSteps.maxOfOrNull { it.sortOrder } ?: -1) + 1
-            task.copy(sortOrder = if (task.sortOrder > 0) task.sortOrder else nextOrder, isSampleData = false)
+            dated.copy(sortOrder = if (dated.sortOrder > 0) dated.sortOrder else nextOrder, isSampleData = false)
         } else {
-            task.copy(isSampleData = false)
+            dated.copy(isSampleData = false)
         }
         val newId = taskRepository.insertTask(safeTask)
         if (daysMask != null) {
@@ -67,12 +95,16 @@ class LifeDomainCoordinator(
     suspend fun updateTask(task: LifeTask, daysMask: Int? = null): Boolean {
         val existing = taskRepository.getTaskById(task.id)
         val wasSample = existing?.isSampleData == true
-        val safeUpdated = task.copy(
-            routineId = task.routineId ?: existing?.routineId,
-            sortOrder = existing?.sortOrder ?: task.sortOrder,
-            isCompletedToday = existing?.isCompletedToday ?: task.isCompletedToday,
-            completedAtMillis = existing?.completedAtMillis ?: task.completedAtMillis,
-            isSampleData = false
+        val safeUpdated = withDateAnchor(
+            task.copy(
+                routineId = task.routineId ?: existing?.routineId,
+                sortOrder = existing?.sortOrder ?: task.sortOrder,
+                isCompletedToday = existing?.isCompletedToday ?: task.isCompletedToday,
+                completedAtMillis = existing?.completedAtMillis ?: task.completedAtMillis,
+                isArchived = existing?.isArchived ?: task.isArchived,
+                anchorEpochDay = task.anchorEpochDay ?: existing?.anchorEpochDay,
+                isSampleData = false
+            )
         )
         taskRepository.updateTask(safeUpdated)
         if (daysMask != null) {
@@ -89,36 +121,150 @@ class LifeDomainCoordinator(
         preferencesRepository.removeTaskWeekdays(taskId)
     }
 
+    /** Monthly and one-time tasks need a date; give them today's if they don't have one. */
+    private fun withDateAnchor(task: LifeTask): LifeTask =
+        if (task.anchorEpochDay == null &&
+            (task.recurrence == TaskRecurrence.MONTHLY || task.recurrence == TaskRecurrence.ONCE)
+        ) task.copy(anchorEpochDay = clockProvider.currentEpochDay()) else task
+
+    /**
+     * Checks or un-checks an item for today and records it in permanent history.
+     * Un-checking removes exactly the XP that checking awarded — including a routine-completion
+     * bonus — so toggling can never farm XP or streaks. Returns the XP change.
+     */
     suspend fun toggleTaskCompletion(taskId: Long): Int {
         val task = taskRepository.getTaskById(taskId) ?: return 0
-        val newCompleted = !task.isCompletedToday
-        taskRepository.setTaskCompleted(
-            id = taskId,
-            completed = newCompleted,
-            completedAtMillis = if (newCompleted) clockProvider.currentTimeMillis() else null
-        )
-
-        var xpDelta = if (newCompleted) task.xpReward else -task.xpReward
-        var routineDelta = 0
-
+        val today = clockProvider.currentEpochDay()
+        val now = clockProvider.currentTimeMillis()
         val parentRoutineId = task.routineId
-        if (parentRoutineId != null && newCompleted) {
-            val siblings = taskRepository.getTasksForRoutineOnce(parentRoutineId)
-            if (siblings.isNotEmpty() && siblings.all { it.isCompletedToday }) {
-                val routine = routineRepository.getRoutineById(parentRoutineId)
-                if (routine != null) {
-                    xpDelta += routine.xpReward
-                    routineDelta = 1
+
+        if (!task.isCompletedToday) {
+            // Doing something that was skipped earlier today replaces the skip.
+            dayPlanRepository.latestCompletionWithStatus(taskId, today, CompletionStatus.SKIPPED)
+                ?.let { historyRepository.deleteCompletion(it.id) }
+            taskRepository.setTaskCompleted(taskId, completed = true, completedAtMillis = now)
+            var bonus = 0
+            if (parentRoutineId != null) {
+                val siblings = taskRepository.getTasksForRoutineOnce(parentRoutineId)
+                val routineDone = siblings.isNotEmpty() && siblings.all { it.isCompletedToday }
+                val bonusAlreadyGiven = historyRepository.routineBonusCompletion(parentRoutineId, today) != null
+                if (routineDone && !bonusAlreadyGiven) {
+                    bonus = routineRepository.getRoutineById(parentRoutineId)?.xpReward ?: 0
                 }
             }
+            historyRepository.recordCompletion(
+                CompletionRecord(
+                    taskId = task.id,
+                    routineId = parentRoutineId,
+                    titleSnapshot = task.title,
+                    epochDay = today,
+                    completedAtMillis = now,
+                    xpAwarded = task.xpReward,
+                    routineBonusXp = bonus,
+                    isSampleData = task.isSampleData
+                )
+            )
+            val delta = task.xpReward + bonus
+            preferencesRepository.recordXpDelta(
+                xpDelta = delta,
+                taskCompletedDelta = 1,
+                routineCompletedDelta = if (bonus > 0) 1 else 0,
+                todayEpochDay = today
+            )
+            return delta
         }
 
+        taskRepository.setTaskCompleted(taskId, completed = false, completedAtMillis = null)
+        val record = historyRepository.latestCompletion(taskId, today)
+        val refund = record?.xpAwarded ?: task.xpReward
+        var bonusRefund = record?.routineBonusXp ?: 0
+        record?.let { historyRepository.deleteCompletion(it.id) }
+        if (parentRoutineId != null && bonusRefund == 0) {
+            // The routine is no longer complete: take back a bonus another step carried.
+            historyRepository.routineBonusCompletion(parentRoutineId, today)?.let { bonusRow ->
+                historyRepository.setRoutineBonus(bonusRow.id, 0)
+                bonusRefund = bonusRow.routineBonusXp
+            }
+        }
+        val delta = -(refund + bonusRefund)
         preferencesRepository.recordXpDelta(
-            xpDelta = xpDelta,
-            taskCompletedDelta = if (newCompleted) 1 else -1,
-            routineCompletedDelta = routineDelta
+            xpDelta = delta,
+            taskCompletedDelta = -1,
+            routineCompletedDelta = if (bonusRefund > 0) -1 else 0,
+            todayEpochDay = today
         )
-        return xpDelta
+        return delta
+    }
+
+    // --- Day rollover ---
+
+    /**
+     * Closes the previous day if the calendar day changed since the app last ran: writes its
+     * history summary, archives finished one-time tasks, clears today's checkmarks, resets daily
+     * XP and breaks the streak if the goal was missed. Safe to call any time; repeated calls on
+     * the same day do nothing, and an interrupted run finishes correctly on the next call.
+     * Returns true if a day was closed.
+     */
+    private val rolloverLock = Mutex()
+
+    suspend fun runDayRolloverIfNeeded(): Boolean = rolloverLock.withLock { rolloverLocked() }
+
+    private suspend fun rolloverLocked(): Boolean {
+        val today = clockProvider.currentEpochDay()
+        taskRepository.anchorUnanchoredTasks(today)
+        val prefs = preferencesRepository.userPreferences.first()
+        val lastActive = prefs.lastActiveEpochDay
+
+        if (lastActive == null) {
+            // First run with day tracking (e.g. right after this update): keep today's progress,
+            // only clear checkmarks that provably belong to earlier days.
+            clearStaleCheckmarks(today)
+            preferencesRepository.initializeLastActiveDay(today)
+            return false
+        }
+        if (lastActive >= today) return false
+
+        val closedCompletions = historyRepository.completionsForDay(lastActive)
+        val routines = routineRepository.routineSchedules.first()
+        val standalone = taskRepository.standaloneTasks.first()
+        val closedPlan = DailyPlanScheduler.buildTodaysPlan(
+            routineSchedules = routines,
+            standaloneTasks = standalone,
+            weekdayIndexMonZero = EpochDays.weekdayIndexMonZero(lastActive),
+            taskWeekdays = prefs.taskWeekdays,
+            epochDay = lastActive,
+            todayEpochDay = lastActive
+        )
+
+        taskRepository.archiveCompletedOneTimeTasks()
+        taskRepository.resetAllDailyCompletions()
+        val (closedXp, closedGoal) = preferencesRepository.closeDay(lastActive, today)
+
+        historyRepository.insertDayLogIfAbsent(
+            DayLogRecord(
+                epochDay = lastActive,
+                xpEarned = closedXp,
+                xpGoal = closedGoal,
+                goalMet = prefs.streakCountedEpochDay == lastActive,
+                itemsCompleted = closedCompletions.count { it.status == CompletionStatus.DONE },
+                itemsPlanned = closedPlan.totalCount,
+                closedAtMillis = clockProvider.currentTimeMillis()
+            )
+        )
+        return true
+    }
+
+    private suspend fun clearStaleCheckmarks(today: Long) {
+        taskRepository.getAllTasksOnce()
+            .filter { it.isCompletedToday }
+            .filter { task -> task.completedAtMillis?.let { clockProvider.epochDayOf(it) < today } ?: false }
+            .forEach { task ->
+                if (task.recurrence == TaskRecurrence.ONCE && task.routineId == null) {
+                    taskRepository.updateTask(task.copy(isArchived = true)) // done for good: keep, hide
+                } else {
+                    taskRepository.setTaskCompleted(task.id, completed = false, completedAtMillis = null)
+                }
+            }
     }
 
     suspend fun reorderRoutineStep(routineId: Long, taskId: Long, moveUp: Boolean) {
@@ -310,6 +456,213 @@ class LifeDomainCoordinator(
         return shiftedCount
     }
 
+    // --- Today-only changes (Home): skip, extend, push, pause. Saved schedules never change. ---
+
+    private fun nowMinutesOfDay(): Int = clockProvider.currentLocalDateInfo().minutesOfDay
+
+    /** Today's plan exactly as Home shows it, including today's adjustments and skips. */
+    suspend fun todaysPlan(): TodaysPlanSummary {
+        val today = clockProvider.currentEpochDay()
+        val prefs = preferencesRepository.userPreferences.first()
+        val skipped = historyRepository.completionsForDay(today)
+            .filter { it.status == CompletionStatus.SKIPPED }
+            .map { it.taskId }
+            .toSet()
+        return DailyPlanScheduler.buildTodaysPlan(
+            routineSchedules = routineRepository.routineSchedules.first(),
+            standaloneTasks = taskRepository.standaloneTasks.first(),
+            weekdayIndexMonZero = EpochDays.weekdayIndexMonZero(today),
+            taskWeekdays = prefs.taskWeekdays,
+            nowMinutes = nowMinutesOfDay(),
+            epochDay = today,
+            todayEpochDay = today,
+            adjustments = dayPlanRepository.adjustmentsForDay(today).associateBy { it.taskId },
+            skippedTaskIds = skipped
+        )
+    }
+
+    /** Skips [taskId] for today: kept in history as skipped, earns no XP. */
+    suspend fun skipTask(taskId: Long): Boolean {
+        val task = taskRepository.getTaskById(taskId) ?: return false
+        if (task.isCompletedToday) return false
+        val today = clockProvider.currentEpochDay()
+        if (dayPlanRepository.latestCompletionWithStatus(taskId, today, CompletionStatus.SKIPPED) != null) return false
+        historyRepository.recordCompletion(
+            CompletionRecord(
+                taskId = task.id,
+                routineId = task.routineId,
+                titleSnapshot = task.title,
+                epochDay = today,
+                completedAtMillis = clockProvider.currentTimeMillis(),
+                xpAwarded = 0,
+                status = CompletionStatus.SKIPPED,
+                isSampleData = task.isSampleData
+            )
+        )
+        return true
+    }
+
+    suspend fun unskipTask(taskId: Long) {
+        val today = clockProvider.currentEpochDay()
+        dayPlanRepository.latestCompletionWithStatus(taskId, today, CompletionStatus.SKIPPED)
+            ?.let { historyRepository.deleteCompletion(it.id) }
+    }
+
+    /** Gives [taskId] [minutes] more today; flexible items after it slide later as needed. */
+    suspend fun extendTask(taskId: Long, minutes: Int): Int {
+        val plan = todaysPlan()
+        val item = plan.timeline.firstOrNull { it.taskId == taskId } ?: return 0
+        return applyPlacements(
+            DayAdjuster.reflow(plan.timeline, taskId, item.startTimeMinutes, item.estimatedMinutes + minutes)
+        )
+    }
+
+    /** Starts [taskId] [minutes] later today (from now if it's already under way or missed). */
+    suspend fun pushTask(taskId: Long, minutes: Int): Int {
+        val plan = todaysPlan()
+        val item = plan.timeline.firstOrNull { it.taskId == taskId } ?: return 0
+        val base = maxOf(item.startTimeMinutes, nowMinutesOfDay()) + minutes
+        val fixed = plan.timeline.filter {
+            it.isFixedCommitment && it.taskId != taskId && !it.isCompleted && !it.isSkipped && !it.isUntimed
+        }
+        val start = DayAdjuster.firstFreeStart(base, item.estimatedMinutes, fixed)
+        val others = plan.timeline.filter { it.taskId == taskId || it.startTimeMinutes >= start }
+        return applyPlacements(DayAdjuster.reflow(others, taskId, start, item.estimatedMinutes))
+    }
+
+    /**
+     * "Running late": moves today's remaining flexible items [delayMinutes] later, for today only.
+     * Fixed commitments stay put; nothing scheduled for other days changes.
+     */
+    suspend fun shiftRemainingToday(delayMinutes: Int): Int {
+        val plan = todaysPlan()
+        val now = nowMinutesOfDay()
+        val active = plan.timeline.filter { !it.isCompleted && !it.isSkipped && !it.isUntimed }
+        val fixed = active.filter { it.isFixedCommitment }
+        var cursor = 0
+        val placements = linkedMapOf<Long, DayAdjuster.Placement>()
+        active
+            .filter { !it.isFixedCommitment && it.startTimeMinutes + it.estimatedMinutes > now }
+            .sortedBy { it.startTimeMinutes }
+            .forEach { item ->
+                val wanted = maxOf(item.startTimeMinutes + delayMinutes, cursor)
+                val start = DayAdjuster.firstFreeStart(wanted, item.estimatedMinutes, fixed)
+                placements[item.taskId] = DayAdjuster.Placement(start, item.estimatedMinutes)
+                cursor = start + item.estimatedMinutes
+            }
+        return applyPlacements(placements)
+    }
+
+    suspend fun pauseTask(taskId: Long) {
+        val today = clockProvider.currentEpochDay()
+        val existing = dayPlanRepository.adjustment(today, taskId) ?: DayAdjustment(today, taskId)
+        if (existing.pausedAtMillis != null) return
+        dayPlanRepository.saveAdjustments(listOf(existing.copy(pausedAtMillis = clockProvider.currentTimeMillis())))
+    }
+
+    /** Resumes [taskId]: the paused time is added to its length, and later items reflow. */
+    suspend fun resumeTask(taskId: Long) {
+        val today = clockProvider.currentEpochDay()
+        val existing = dayPlanRepository.adjustment(today, taskId) ?: return
+        val pausedAt = existing.pausedAtMillis ?: return
+        val pausedMinutes = ((clockProvider.currentTimeMillis() - pausedAt + 59_999L) / 60_000L).toInt()
+        dayPlanRepository.saveAdjustments(listOf(existing.copy(pausedAtMillis = null)))
+        if (pausedMinutes > 0) extendTask(taskId, pausedMinutes)
+    }
+
+    /**
+     * Moves an unfinished one-time task to tomorrow. Repeating items come back tomorrow anyway,
+     * so for those this just skips today. Returns true if the task was moved.
+     */
+    suspend fun moveToTomorrow(taskId: Long): Boolean {
+        val task = taskRepository.getTaskById(taskId) ?: return false
+        if (task.recurrence == TaskRecurrence.ONCE && task.routineId == null && !task.isCompletedToday) {
+            taskRepository.updateTask(task.copy(anchorEpochDay = clockProvider.currentEpochDay() + 1))
+            return true
+        }
+        skipTask(taskId)
+        return false
+    }
+
+    private suspend fun applyPlacements(placements: Map<Long, DayAdjuster.Placement>): Int {
+        if (placements.isEmpty()) return 0
+        val today = clockProvider.currentEpochDay()
+        val updated = placements.map { (id, p) ->
+            (dayPlanRepository.adjustment(today, id) ?: DayAdjustment(today, id))
+                .copy(startOverrideMinutes = p.startMinutes, durationOverrideMinutes = p.durationMinutes)
+        }
+        dayPlanRepository.saveAdjustments(updated)
+        return updated.size
+    }
+
+    // --- Daily priorities ---
+
+    suspend fun addPriority(title: String, taskId: Long? = null): Long? {
+        val clean = title.trim()
+        if (clean.isEmpty()) return null
+        val today = clockProvider.currentEpochDay()
+        val existing = dayPlanRepository.prioritiesForDay(today)
+        if (taskId != null && existing.any { it.taskId == taskId }) return null
+        return dayPlanRepository.insertPriority(
+            DailyPriority(
+                epochDay = today,
+                title = clean,
+                taskId = taskId,
+                sortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1,
+                createdAtMillis = clockProvider.currentTimeMillis()
+            )
+        )
+    }
+
+    /** Checks a priority off (or back on). A priority linked to a task completes that task. */
+    suspend fun togglePriority(id: Long): Int {
+        val priority = dayPlanRepository.priority(id) ?: return 0
+        val linked = priority.taskId?.let { taskRepository.getTaskById(it) }
+        if (linked != null) {
+            val delta = toggleTaskCompletion(linked.id)
+            dayPlanRepository.updatePriority(priority.copy(isDone = !linked.isCompletedToday))
+            return delta
+        }
+        dayPlanRepository.updatePriority(priority.copy(isDone = !priority.isDone))
+        return 0
+    }
+
+    suspend fun renamePriority(id: Long, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        dayPlanRepository.priority(id)?.let { dayPlanRepository.updatePriority(it.copy(title = clean)) }
+    }
+
+    suspend fun deletePriority(id: Long) = dayPlanRepository.deletePriority(id)
+
+    suspend fun movePriority(id: Long, up: Boolean) {
+        val today = clockProvider.currentEpochDay()
+        val list = dayPlanRepository.prioritiesForDay(today).toMutableList()
+        val index = list.indexOfFirst { it.id == id }
+        val target = if (up) index - 1 else index + 1
+        if (index == -1 || target !in list.indices) return
+        list.add(target, list.removeAt(index))
+        list.forEachIndexed { i, p -> if (p.sortOrder != i) dayPlanRepository.updatePriority(p.copy(sortOrder = i)) }
+    }
+
+    /** Copies yesterday's unfinished priorities to today. Returns how many were brought over. */
+    suspend fun carryOverPriorities(): Int {
+        val today = clockProvider.currentEpochDay()
+        val current = dayPlanRepository.prioritiesForDay(today)
+        val unfinished = dayPlanRepository.prioritiesForDay(today - 1).filter { !it.isDone }
+        var order = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        var count = 0
+        unfinished.forEach { p ->
+            if (current.none { it.title.equals(p.title, ignoreCase = true) }) {
+                dayPlanRepository.insertPriority(
+                    p.copy(id = 0L, epochDay = today, sortOrder = order++, createdAtMillis = clockProvider.currentTimeMillis())
+                )
+                count++
+            }
+        }
+        return count
+    }
+
     suspend fun resetDayProgress() {
         taskRepository.resetAllDailyCompletions()
         preferencesRepository.resetDailyXp()
@@ -472,7 +825,7 @@ class LifeDomainCoordinator(
 
     suspend fun completeAlarmChallenge(xpBonus: Int = 20) {
         preferencesRepository.setAlarmDismissedToday(true)
-        preferencesRepository.recordXpDelta(xpDelta = xpBonus)
+        preferencesRepository.recordXpDelta(xpDelta = xpBonus, todayEpochDay = clockProvider.currentEpochDay())
     }
 
     suspend fun updateWorkProfile(
@@ -540,6 +893,15 @@ class LifeDomainCoordinator(
     )
 
     suspend fun updateDailyXpGoal(goal: Int) = preferencesRepository.updateDailyXpGoal(goal)
+
+    // --- Startup ---
+
+    /** Runs once per app launch, before anything reads or changes user data. */
+    suspend fun runStartupMaintenance() {
+        preferencesRepository.persistCurrentDefaultsIfNeeded()
+        seedSampleDataIfEmpty()
+        runDayRolloverIfNeeded()
+    }
 
     // --- Sample Daily Data Seeding ---
 

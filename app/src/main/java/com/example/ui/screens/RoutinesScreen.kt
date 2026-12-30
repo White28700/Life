@@ -496,7 +496,7 @@ private fun RoutineCard(
  * automatically advancing when completed.
  */
 @Composable
-private fun GuidedRoutineFocusDialog(
+internal fun GuidedRoutineFocusDialog(
     routineWithTasks: RoutineSchedule,
     onCompleteStep: (Long) -> Unit,
     onDismiss: () -> Unit

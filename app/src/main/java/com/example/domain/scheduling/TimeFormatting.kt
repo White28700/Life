@@ -9,6 +9,10 @@ object TimeFormatting {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun",
         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
     )
+    val MONTH_FULL = listOf(
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    )
 
     fun formatMinutesOfDay(totalMinutes: Int): String {
         val normalized = ((totalMinutes % 1440) + 1440) % 1440
